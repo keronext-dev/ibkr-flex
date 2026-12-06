@@ -1,0 +1,10 @@
+[package]
+name = "ibkr-flex-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Portfolio profiles and local archive conventions for IBKR Flex"
+
+[dependencies]
+csv = "1.4"
+serde = { version = "1", features = ["derive"] }

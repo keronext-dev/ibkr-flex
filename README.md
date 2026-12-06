@@ -9,31 +9,52 @@ consumed by other tools and data-processing pipelines.
 
 ## Setup
 
-Create a Flex Web Service token in the IBKR Client Portal, then configure it
-locally:
+Create a Flex Web Service token in the IBKR Client Portal, then import the
+Excel-compatible configuration CSV into the encrypted local Store:
 
 ```sh
-cp .env.example .env
-# Set FLEX_WEB_SERVICE_TOKEN in .env
+IBKR_FLEX_STORE_PASSPHRASE='…' cargo run -- config import templates/collection-configurations.example.csv --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --strategy merge --confirm APPLY
 ```
 
-The token is read only from `.env`; never pass it as a command-line argument.
-Do not commit it, include it in source code or logs, or share it in an issue or
-bug report.
+Start the binary without an argument to use the guided menu. It offers
+downloads, completion of missing tokens and a configuration listing.
+No `.env` file, shell variable, or `vault:` reference needs to be entered by a
+normal user. The CLI does not load `.env` files: automation must provide its
+explicit environment variables through its execution environment.
+
+The current public adapter resolves `env:VARIABLE_NAME` references. The guided
+menu explicitly uses the temporary encrypted vault (Argon2id and AES-256-GCM);
+the plaintext development backend is never selected by the CLI. The qualified
+interoperable backend will use `ibkr-flex.kdbx`; Keronext API keys reside
+separately in a private `keronext.kdbx` vault. Never pass a token
+as a command-line argument, commit it,
+include it in source code or logs, or share it in an issue or bug report.
 
 ## Flex Query configuration
 
-Create the required Flex Queries in the IBKR Client Portal. Their query IDs
-are stored locally in `flex-queries.toml`. Create it from the versioned
-example, then replace each placeholder with the corresponding ID from the
-Client Portal:
+Collection configurations are imported from a single CSV file, designed for
+Excel. Use [`templates/collection-configurations.empty.csv`](templates/collection-configurations.empty.csv)
+as the empty template and [`templates/collection-configurations.example.csv`](templates/collection-configurations.example.csv)
+as a non-secret example. The `flex_token` column is optional on import and is
+excluded from CSV exports.
+
+Create the required Flex Queries in the IBKR Client Portal and record their
+numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains both the
+non-secret configuration and tokens, with each token stored separately from
+the exported configuration. A token is not tied to one report type such as
+`cash` or `trades`: one token serves the Flex Queries that IBKR authorizes for
+that configuration.
+
+This transition format uses Argon2id and AES-256-GCM. It is not interoperable
+with KeePass; KDBX remains the planned long-term format.
+
+Use `list flex` to inspect every stored configuration and Query ID without
+exposing a credential value:
 
 ```sh
-cp flex-queries.toml.example flex-queries.toml
+ibkr-flex-cli list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
-
-`flex-queries.toml` is ignored by Git because it contains account-specific
-configuration. Environment variables such as `FLEX_CASH` are not needed.
 
 The currently configured query types are:
 
@@ -62,20 +83,30 @@ UTC processing date; overlapping periods are rejected.
 List the configured Flex Queries and their query IDs:
 
 ```sh
-cargo run -- list flex
+cargo run -- list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 After a release build, the direct equivalent is:
 
 ```sh
-./target/release/ibkr-flex-cli list flex
+./target/release/ibkr-flex-cli list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
-Fetches default to the last complete calendar month and write a report to
-`downloads/<type>/YYYY-MM.csv`:
+The interactive menu lets you choose the last complete month, a month, or a
+custom inclusive period. Non-interactive fetches default to the last complete
+calendar month. Each configuration is isolated by its UUID and writes to
+`downloads/<uuid>/<type>/<YYYY>/YYYY-MM.csv`:
 
 ```sh
-cargo run -- fetch cash --root ./downloads
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+```
+
+Choose another local archive root for either the interactive menu or a direct
+fetch with `--root`; the UUID/type/year layout is retained below it:
+
+```sh
+cargo run -- interactive --root /chemin/vers/mes-archives
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --root /chemin/vers/mes-archives
 ```
 
 ### Build and run the binary
@@ -89,21 +120,21 @@ cargo build --release
 Then run it directly, without Cargo:
 
 ```sh
-./target/release/ibkr-flex-cli fetch cash --root ./downloads
+./target/release/ibkr-flex-cli fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 Use `--date` for a year, month, or day:
 
 ```sh
-cargo run -- fetch cash --date 2026 --root ./downloads
-cargo run -- fetch cash --date 2026-08 --root ./downloads
-cargo run -- fetch cash --date 2025-08-03 --root ./downloads
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2026
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2026-08
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2025-08-03
 ```
 
 Use `--from` and `--to` for an arbitrary inclusive range:
 
 ```sh
-cargo run -- fetch cash --from 2025-08-03 --to 2025-08-10 --root ./downloads
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --from 2025-08-03 --to 2025-08-10
 ```
 
 For a completed year, `--date 2025` requests the period from 2025-01-01 to
@@ -112,28 +143,28 @@ would include future dates. Instead, request the available portion explicitly,
 for example:
 
 ```sh
-cargo run -- fetch cash --from 2026-01-01 --to 2026-09-26 --root ./downloads
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --from 2026-01-01 --to 2026-09-26
 ```
 
 The maximum range is 365 days, matching the IBKR limit. It may be reduced for
 an invocation with `--max-days N` (between 1 and 365).
 
-To use a Query ID that is not in `flex-queries.toml`:
-
-```sh
-cargo run -- fetch cash --query-id 12345678 --root ./downloads
-```
+To change a Query ID, export the configuration CSV, edit it in Excel, then
+import it with an explicit `merge` or `replace` strategy. Exports leave
+`flex_token` empty; blank cells preserve existing tokens on import. Use
+`config complete-tokens --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE`
+to fill missing tokens portfolio by portfolio.
 
 Validate a downloaded report against its schema:
 
 ```sh
-cargo run -- validate --type cash ./downloads/cash/2025-10.csv
+cargo run -- validate --type cash downloads/perso/cash/2025/2025-10.csv
 ```
 
 The equivalent direct invocation is:
 
 ```sh
-./target/release/ibkr-flex-cli validate --type cash ./downloads/cash/2025-10.csv
+./target/release/ibkr-flex-cli validate --type cash downloads/perso/cash/2025/2025-10.csv
 ```
 
 Validation warns when the report has no data rows. Schemas enforce the exact
@@ -148,10 +179,13 @@ Reports are kept locally using a predictable layout:
 
 ```text
 downloads/
-├── cash/
-│   └── 2025-10.csv
-└── trades/
-    └── 2025-10.csv
+└── perso/
+    ├── cash/
+    │   └── 2025/
+    │       └── 2025-10.csv
+    └── trades/
+        └── 2025/
+            └── 2025-10.csv
 ```
 
 The archive belongs to you and can be backed up, moved, or processed
@@ -165,10 +199,12 @@ storage, or user/account management.
 
 ## Project status
 
-> **Early development**
+> **Frozen for feature development (pre-1.0).**
 
-Interfaces, query configurations, and file conventions may change before the
-first stable release.
+The current feature set is frozen while Keronext develops its separate private
+client. Only security, data-integrity, or release-blocking fixes are expected
+here. The interfaces, query configurations, and file conventions remain
+pre-1.0 and may change in a future explicitly announced release.
 
 ## Disclaimer
 

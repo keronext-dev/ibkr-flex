@@ -1,0 +1,15 @@
+[package]
+name = "keronext-vault-core"
+version = "0.1.0"
+edition = "2024"
+description = "Storage abstraction for local Keronext credentials"
+license = "Apache-2.0"
+
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+keronext-credentials-core = { path = "../keronext-credentials-core" }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

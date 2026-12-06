@@ -1,0 +1,10 @@
+[package]
+name = "keronext-credentials-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Local credential reference contract for Keronext clients"
+
+[lib]
+name = "keronext_credentials_core"
+path = "src/lib.rs"

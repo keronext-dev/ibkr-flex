@@ -1,4 +1,7 @@
 .env
 flex-queries.toml
+ibkr-flex.toml
 target/
 downloads/
+conf
+ibkr-flex.secrets
