@@ -11,6 +11,10 @@
   publication GitHub n'intervient qu'après succès de toute la matrice P0, avec
   checksums SHA-256. Une release existante doit être un brouillon ; aucun asset
   n'est écrasé silencieusement.
+- [x] Run all pinned GitHub-maintained workflow actions on Node.js 24:
+  checkout v7.0.1, cache v6.1.0, upload-artifact v7.0.2, and
+  download-artifact v8.0.0. Every SHA is annotated with its semantic version;
+  macOS ARM64 is pinned to the `macos-15` runner image.
 - [ ] Ajouter l'audit des dépendances, SBOM, attestations de provenance et
   signatures des binaires.
 - [x] Exécuter un test d'intégration du véritable binaire sur chaque runner :

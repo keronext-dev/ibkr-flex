@@ -18,7 +18,7 @@ jobs:
     name: Linux x86_64
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
         shell: bash
@@ -27,7 +27,7 @@ jobs:
           rustup default stable
 
       - name: Restore Cargo cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -63,13 +63,13 @@ jobs:
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             binary: target/x86_64-pc-windows-msvc/release/ibkr-flex-cli.exe
-          - name: macOS ARM64
-            runner: macos-latest
+          - name: macOS 15 ARM64
+            runner: macos-15
             target: aarch64-apple-darwin
             binary: target/aarch64-apple-darwin/release/ibkr-flex-cli
 
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
         shell: bash
@@ -79,7 +79,7 @@ jobs:
           rustup target add "${{ matrix.target }}"
 
       - name: Restore Cargo cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
