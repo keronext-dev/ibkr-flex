@@ -64,7 +64,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary: target/x86_64-pc-windows-msvc/release/ibkr-flex-cli.exe
           - name: macOS ARM64
-            runner: macos-14
+            runner: macos-latest
             target: aarch64-apple-darwin
             binary: target/aarch64-apple-darwin/release/ibkr-flex-cli
 
