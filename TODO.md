@@ -6,6 +6,10 @@
   sur Linux x86_64, Windows x86_64 et macOS ARM64 pour les pull requests et
   les déclenchements manuels ; les pushes de branche gardent le contrôle Linux
   rapide.
+- [x] Run the Windows/macOS matrix every night at 02:30 UTC only when the
+  default branch differs from the last successful scheduled CI run. Pushes
+  keep Linux-only validation; pull requests and manual runs retain the full
+  matrix.
 - [x] Ajouter une release en deux temps : le tag ou une exécution manuelle
   reconstruit strictement le commit tagué, valide et archive les binaires ; la
   publication GitHub n'intervient qu'après succès de toute la matrice P0, avec
