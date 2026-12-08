@@ -117,6 +117,7 @@ jobs:
           tar -xzf "$archive" -C extracted
           "extracted/${directory}/ibkr-flex-cli" --version
           "extracted/${directory}/ibkr-flex-cli" --help
+          "extracted/${directory}/ibkr-flex-cli" validate tests/fixtures/validation/2026-08.csv --type cash --schema-dir tests/fixtures/validation/schemas
 
       - name: Package and smoke-test Windows archive
         if: runner.os == 'Windows'
@@ -133,6 +134,7 @@ jobs:
           Expand-Archive -Path $archive -DestinationPath extracted
           & "extracted/$directory/ibkr-flex-cli.exe" --version
           & "extracted/$directory/ibkr-flex-cli.exe" --help
+          & "extracted/$directory/ibkr-flex-cli.exe" validate "tests/fixtures/validation/2026-08.csv" --type cash --schema-dir "tests/fixtures/validation/schemas"
 
       - name: Upload release archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

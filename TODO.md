@@ -25,6 +25,9 @@
 - [x] Validate a report through the real binary against a local schema fixture:
   the test covers a valid CSV and a column mismatch with its English error and
   non-zero exit status.
+- [x] Validate a CSV with the extracted release binary on Unix and Windows,
+  using a local schema fixture in addition to the `--version` and `--help`
+  archive smoke tests.
 - [x] Isoler l'adaptateur Flex pour exécuter le binaire contre un serveur HTTP
   local simulé : `SendRequest`, `GetStatement`, paramètres IBKR et archivage
   du CSV sont vérifiés sans compte ni token IBKR réel.
