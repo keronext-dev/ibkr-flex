@@ -1,5 +1,30 @@
 # ibkr-flex — remaining work
 
+## CI/CD et release
+
+- [x] Ajouter une CI GitHub Actions : formatage, Clippy, tests et smoke tests
+  sur Linux x86_64, Windows x86_64 et macOS ARM64 pour les pull requests et
+  les déclenchements manuels ; les pushes de branche gardent le contrôle Linux
+  rapide.
+- [x] Ajouter une release en deux temps : le tag ou une exécution manuelle
+  reconstruit strictement le commit tagué, valide et archive les binaires ; la
+  publication GitHub n'intervient qu'après succès de toute la matrice P0, avec
+  checksums SHA-256. Une release existante doit être un brouillon ; aucun asset
+  n'est écrasé silencieusement.
+- [ ] Ajouter l'audit des dépendances, SBOM, attestations de provenance et
+  signatures des binaires.
+- [x] Exécuter un test d'intégration du véritable binaire sur chaque runner :
+  `--help`, `--version`, import/list/export atomique du Store chiffré, chemins
+  avec espaces et Unicode, et absence de token Flex dans les sorties et CSV
+  exportés. Le format KDBX interopérable reste un travail distinct : le Store
+  actuellement testé est le format chiffré transitoire.
+- [ ] Isoler le transport Flex derrière un port afin d'ajouter un serveur HTTP
+  simulé aux tests du binaire (succès, timeout, erreur et retry), sans compte
+  ni token IBKR réel.
+- [ ] Qualifier une solution PTY réellement multiplateforme pour le menu
+  interactif ; couvrir navigation, annulation et saisie masquée avant de
+  déclarer cette couche automatisée sur Windows et macOS.
+
 ## Configuration locale
 
 - [x] Do not load a `.env` file implicitly. Interactive use keeps Flex tokens

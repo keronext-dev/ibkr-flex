@@ -39,6 +39,8 @@ const CONFIG_EXPORT_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_COMPLETE_TOKENS_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const DEFAULT_VAULT_FILE: &str = "ibkr-flex.secrets";
 
+const USAGE: &str = "Usage: ibkr-flex-cli [interactive | fetch | validate | list | config]";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DateRange {
     start: NaiveDate,
@@ -77,12 +79,22 @@ impl DownloadSummary {
 
 pub async fn run(args: Vec<String>) -> Result<()> {
     match args.first().map(String::as_str) {
+        Some("--help") | Some("-h") => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some("--version") | Some("-V") => {
+            println!("ibkr-flex-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("fetch") => fetch(&args[1..]).await,
         Some("validate") => validate(&args[1..]),
         Some("list") => list(&args[1..]),
         Some("config") => configuration(&args[1..]),
         Some("interactive") | None => interactive(&args[usize::from(!args.is_empty())..]).await,
-        _ => Err("Usage : ibkr-flex-cli config import CONFIG.csv --vault-file FILE --passphrase-env VARIABLE [--strategy merge|replace --confirm APPLY] | …".to_owned()),
+        _ => Err(format!(
+            "{USAGE}\nUse `ibkr-flex-cli --help` for the command list."
+        )),
     }
 }
 

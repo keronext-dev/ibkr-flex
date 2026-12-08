@@ -206,6 +206,28 @@ client. Only security, data-integrity, or release-blocking fixes are expected
 here. The interfaces, query configurations, and file conventions remain
 pre-1.0 and may change in a future explicitly announced release.
 
+## Continuous integration and releases
+
+GitHub Actions validates formatting, Clippy, tests, and the compiled binary on
+Linux x86_64, Windows x86_64, and macOS ARM64 for pull requests and manual
+runs. Branch pushes run the Linux check first. The binary integration scenario
+covers `--help`, `--version`, encrypted-store import/list/export, Unicode and
+space-containing paths, and the absence of Flex tokens from visible output and
+exported CSV files. The current Store is a transitional encrypted format, not
+an interoperable KDBX implementation.
+
+Releases are rebuilt from an existing `vX.Y.Z` tag. The workflow checks out the
+tagged commit, validates the package version, tests and packages every required
+platform, then generates `SHA256SUMS`. It creates or reuses a draft release and
+publishes it only after the complete build matrix succeeds. Existing release
+assets are never overwritten: resolve a failed draft explicitly before rerunning
+the workflow.
+
+The interactive terminal rendering, window resizing, and OS security warnings
+remain manual checks. Simulated HTTP download scenarios and pseudo-terminal
+tests are deliberately tracked as follow-up work; no platform is declared
+fully validated for those behaviours yet.
+
 ## Disclaimer
 
 This independent open-source project is not affiliated with, endorsed by, or
