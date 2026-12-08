@@ -11,7 +11,7 @@ pub fn load(
 ) -> crate::Result<Vec<CollectionConfiguration>> {
     let mut entries = vault
         .snapshot(passphrase)
-        .map_err(|_| "Le Store ne peut pas être déverrouillé.".to_owned())?;
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
     let mut configurations = Vec::new();
     let references: Vec<_> = entries
         .keys()
@@ -22,7 +22,7 @@ pub fn load(
             .remove(&format!("{CONFIG_PREFIX}{uuid}"))
             .expect("snapshot key exists");
         let mut configuration: CollectionConfiguration = toml::from_str(&value.expose())
-            .map_err(|_| format!("Configuration Store invalide : {uuid}."))?;
+            .map_err(|_| format!("Invalid store configuration: {uuid}."))?;
         configuration.flex_token = entries
             .remove(&format!("{TOKEN_PREFIX}{uuid}"))
             .map(SecretValue::expose);
@@ -40,7 +40,7 @@ pub fn apply(
 ) -> crate::Result<()> {
     let mut snapshot = vault
         .snapshot(passphrase)
-        .map_err(|_| "Le Store ne peut pas être déverrouillé.".to_owned())?;
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
     let mut preserved_tokens = std::collections::BTreeMap::new();
     if strategy == SynchronizationStrategy::Replace {
         for configuration in imported
@@ -65,7 +65,7 @@ pub fn apply(
             config_reference,
             SecretValue::new(
                 toml::to_string(&stored)
-                    .map_err(|_| "Configuration impossible à sérialiser.".to_owned())?,
+                    .map_err(|_| "Configuration could not be serialized.".to_owned())?,
             ),
         );
         if let Some(token) = &imported.flex_token {
@@ -76,7 +76,7 @@ pub fn apply(
     }
     vault
         .replace_snapshot(snapshot, passphrase)
-        .map_err(|_| "Le Store ne peut pas être remplacé atomiquement.".to_owned())
+        .map_err(|_| "The store could not be replaced atomically.".to_owned())
 }
 
 #[cfg(test)]

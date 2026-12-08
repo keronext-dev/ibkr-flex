@@ -28,7 +28,7 @@ pub fn validate_csv(file: &Path, schema_dir: &Path, query_type: &str) -> Result<
     let flat_report = schema.sections.is_empty();
 
     for (record_index, record) in reader.records().enumerate() {
-        let record = record.map_err(|error| format!("CSV invalide : {error}"))?;
+        let record = record.map_err(|error| format!("Invalid CSV: {error}"))?;
         if flat_report {
             if record_index == 0 {
                 header = Some(
@@ -74,12 +74,12 @@ pub fn validate_csv(file: &Path, schema_dir: &Path, query_type: &str) -> Result<
 
     if !flat_report && !section_found {
         return Err(format!(
-            "Le CSV ne correspond pas au schéma {query_type} : section attendue absente."
+            "The CSV does not match the {query_type} schema: expected section is missing."
         ));
     }
     let strict_columns = !schema.columns.is_empty();
     if strict_columns && header.as_deref() != Some(schema.columns.as_slice()) {
-        return Err("Les colonnes CSV ne correspondent pas au schéma.".to_owned());
+        return Err("CSV columns do not match the schema.".to_owned());
     }
 
     Ok(ValidationResult {

@@ -1,6 +1,10 @@
 use std::{
     fs,
+    io::{Read, Write},
+    net::TcpListener,
     process::Command,
+    sync::{Arc, Mutex},
+    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -23,6 +27,61 @@ fn temporary_directory() -> std::path::PathBuf {
 
 fn command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ibkr-flex-cli"))
+}
+
+struct MockFlexService {
+    base_url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl MockFlexService {
+    fn start(responses: Vec<String>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock Flex service");
+        let base_url = format!("http://{}", listener.local_addr().expect("mock address"));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let received_requests = Arc::clone(&requests);
+        let thread = thread::spawn(move || {
+            for body in responses {
+                let (mut stream, _) = listener.accept().expect("accept mock request");
+                let mut request = Vec::new();
+                loop {
+                    let mut buffer = [0; 1024];
+                    let size = stream.read(&mut buffer).expect("read mock request");
+                    if size == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..size]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                received_requests
+                    .lock()
+                    .expect("lock mock requests")
+                    .push(String::from_utf8(request).expect("request UTF-8"));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .expect("write mock response");
+            }
+        });
+        Self {
+            base_url,
+            requests,
+            thread,
+        }
+    }
+
+    fn finish(self) -> Vec<String> {
+        self.thread.join().expect("join mock Flex service");
+        Arc::try_unwrap(self.requests)
+            .expect("no other mock references")
+            .into_inner()
+            .expect("read mock requests")
+    }
 }
 
 #[test]
@@ -62,7 +121,7 @@ fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
     assert!(
         String::from_utf8(invalid.stderr)
             .expect("invalid-command error UTF-8")
-            .contains("Usage: ibkr-flex-cli")
+            .starts_with("Error: Usage: ibkr-flex-cli")
     );
 
     let imported = command()
@@ -101,7 +160,7 @@ fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
     assert!(listed.status.success());
     let listed_stdout = String::from_utf8(listed.stdout).expect("list UTF-8");
     assert!(listed_stdout.contains("Portefeuille démo"));
-    assert!(listed_stdout.contains("Token Flex : présent"));
+    assert!(listed_stdout.contains("Flex token: present"));
     assert!(!listed_stdout.contains(FLEX_TOKEN));
 
     let exported_result = command()
@@ -122,6 +181,153 @@ fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
         !fs::read_to_string(&exported)
             .expect("read exported configuration")
             .contains(FLEX_TOKEN)
+    );
+
+    fs::remove_dir_all(&directory).expect("remove temporary directory");
+}
+
+#[test]
+fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
+    let directory = temporary_directory();
+    let configuration = directory.join("configuration.csv");
+    let vault = directory.join("vault.secrets");
+    let archive_root = directory.join("downloads é space");
+    let header = "schema_version,uuid,ibkr_login,environment,ibkr_account_id,portfolio_name,flex_token,flex_query_cash_id,flex_query_dividends_accruals_id,flex_query_interest_accruals_id,flex_query_lent_id,flex_query_nav_base_id,flex_query_options_paid_id,flex_query_pnl_id,flex_query_st_of_funds_id,flex_query_trades_id";
+    let row = format!(
+        "1,550e8400-e29b-41d4-a716-446655440000,alice,production,U1234567,Portefeuille démo,{FLEX_TOKEN},100000001,,,,,,,,100000009"
+    );
+    fs::write(&configuration, format!("{header}\n{row}\n")).expect("write configuration");
+
+    let imported = command()
+        .args([
+            "config",
+            "import",
+            configuration.to_str().expect("configuration path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+            "--strategy",
+            "merge",
+            "--confirm",
+            "APPLY",
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .status()
+        .expect("import configuration");
+    assert!(imported.success());
+
+    let service = MockFlexService::start(vec![
+        "<FlexStatementResponse><Status>Success</Status><ReferenceCode>reference-1</ReferenceCode></FlexStatementResponse>".to_owned(),
+        "ClientAccountID,TransactionID,Type\nU1234567,transaction-1,CASH\n".to_owned(),
+    ]);
+    let downloaded = command()
+        .args([
+            "fetch",
+            "cash",
+            "--uuid",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "--date",
+            "2026-08",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+            "--root",
+            archive_root.to_str().expect("archive path UTF-8"),
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .env("IBKR_FLEX_BASE_URL", &service.base_url)
+        .output()
+        .expect("download report");
+    assert!(downloaded.status.success());
+    assert!(!String::from_utf8_lossy(&downloaded.stdout).contains(FLEX_TOKEN));
+    assert!(!String::from_utf8_lossy(&downloaded.stderr).contains(FLEX_TOKEN));
+
+    let destination = archive_root
+        .join("550e8400-e29b-41d4-a716-446655440000")
+        .join("cash")
+        .join("2026")
+        .join("2026-08.csv");
+    assert_eq!(
+        fs::read_to_string(destination).expect("read archived report"),
+        "ClientAccountID,TransactionID,Type\nU1234567,transaction-1,CASH\n"
+    );
+
+    let requests = service.finish();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("GET /SendRequest?"));
+    assert!(requests[0].contains("t=test-flex-secret"));
+    assert!(requests[0].contains("q=100000001"));
+    assert!(requests[0].contains("fd=20260801"));
+    assert!(requests[0].contains("td=20260831"));
+    assert!(requests[1].contains("GET /GetStatement?"));
+    assert!(requests[1].contains("q=reference-1"));
+
+    fs::remove_dir_all(&directory).expect("remove temporary directory");
+}
+
+#[test]
+fn binary_validates_a_report_and_reports_schema_errors() {
+    let directory = temporary_directory();
+    let schema_directory = directory.join("schemas é space");
+    let cash_schema_directory = schema_directory.join("cash");
+    fs::create_dir_all(&cash_schema_directory).expect("create schema directory");
+    fs::write(
+        cash_schema_directory.join("v1.json"),
+        r#"{
+  "date_start": "2000-01-01",
+  "date_end": null,
+  "version_number": "test-v1",
+  "sections": [],
+  "columns": ["ClientAccountID", "Amount"]
+}"#,
+    )
+    .expect("write schema");
+
+    let valid_report = directory.join("2026-08.csv");
+    fs::write(&valid_report, "ClientAccountID,Amount\nU1234567,42.00\n")
+        .expect("write valid report");
+    let valid = command()
+        .args([
+            "validate",
+            valid_report.to_str().expect("report path UTF-8"),
+            "--type",
+            "cash",
+            "--schema-dir",
+            schema_directory.to_str().expect("schema path UTF-8"),
+        ])
+        .output()
+        .expect("validate report");
+    assert!(valid.status.success());
+    assert!(
+        String::from_utf8(valid.stdout)
+            .expect("validation stdout UTF-8")
+            .contains("Validation succeeded:")
+    );
+
+    let invalid_report = directory.join("2026-09.csv");
+    fs::write(
+        &invalid_report,
+        "ClientAccountID,Unexpected\nU1234567,42.00\n",
+    )
+    .expect("write invalid report");
+    let invalid = command()
+        .args([
+            "validate",
+            invalid_report.to_str().expect("report path UTF-8"),
+            "--type",
+            "cash",
+            "--schema-dir",
+            schema_directory.to_str().expect("schema path UTF-8"),
+        ])
+        .output()
+        .expect("validate invalid report");
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(
+        String::from_utf8(invalid.stderr)
+            .expect("invalid validation stderr UTF-8")
+            .starts_with("Error: CSV columns do not match the schema.")
     );
 
     fs::remove_dir_all(&directory).expect("remove temporary directory");

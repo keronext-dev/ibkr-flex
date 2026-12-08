@@ -18,9 +18,14 @@
   avec espaces et Unicode, et absence de token Flex dans les sorties et CSV
   exportés. Le format KDBX interopérable reste un travail distinct : le Store
   actuellement testé est le format chiffré transitoire.
-- [ ] Isoler le transport Flex derrière un port afin d'ajouter un serveur HTTP
-  simulé aux tests du binaire (succès, timeout, erreur et retry), sans compte
-  ni token IBKR réel.
+- [x] Validate a report through the real binary against a local schema fixture:
+  the test covers a valid CSV and a column mismatch with its English error and
+  non-zero exit status.
+- [x] Isoler l'adaptateur Flex pour exécuter le binaire contre un serveur HTTP
+  local simulé : `SendRequest`, `GetStatement`, paramètres IBKR et archivage
+  du CSV sont vérifiés sans compte ni token IBKR réel.
+- [ ] Ajouter au serveur HTTP simulé les cas d'erreur, timeout et retry avec
+  des délais de test contrôlables.
 - [ ] Qualifier une solution PTY réellement multiplateforme pour le menu
   interactif ; couvrir navigation, annulation et saisie masquée avant de
   déclarer cette couche automatisée sur Windows et macOS.
@@ -31,6 +36,10 @@
   in the local encrypted vault; automation receives variables explicitly from
   its execution environment. Both interactive and direct downloads accept a
   configurable `--root` archive directory.
+- [x] Use English by default for CLI prompts, progress, validation feedback,
+  and errors, including the messages propagated from configuration CSV, store,
+  schema, and Flex HTTP validation. The binary integration test asserts the
+  `Error:` prefix and English Flex-token status.
 
 ## Download workflow
 

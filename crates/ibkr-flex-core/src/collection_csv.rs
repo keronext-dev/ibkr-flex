@@ -115,7 +115,7 @@ fn index_by_uuid(
             .insert(configuration.uuid.clone(), configuration)
             .is_some()
         {
-            return Err(format!("UUID dupliqué : {}.", configuration.uuid));
+            return Err(format!("Duplicate UUID: {}.", configuration.uuid));
         }
     }
     Ok(result)
@@ -135,18 +135,16 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         .from_reader(content.as_bytes());
     let header = reader
         .headers()
-        .map_err(|error| format!("CSV de configuration invalide : {error}"))?;
+        .map_err(|error| format!("Invalid configuration CSV: {error}"))?;
     if header.iter().collect::<Vec<_>>() != COLLECTION_CONFIGURATION_COLUMNS {
-        return Err(
-            "Les colonnes du CSV de configuration ne correspondent pas au schéma v1.".to_owned(),
-        );
+        return Err("Configuration CSV columns do not match schema v1.".to_owned());
     }
     let mut uuids = BTreeSet::new();
     reader
         .records()
         .enumerate()
         .map(|(row, record)| {
-            let record = record.map_err(|error| format!("Ligne {} invalide : {error}", row + 2))?;
+            let record = record.map_err(|error| format!("Invalid row {}: {error}", row + 2))?;
             let value = |name: &str| {
                 record
                     .get(
@@ -160,24 +158,24 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
             };
             let uuid = value("uuid").to_owned();
             if value("schema_version") != "1" {
-                return Err(format!("Ligne {} : schema_version doit être 1.", row + 2));
+                return Err(format!("Row {}: schema_version must be 1.", row + 2));
             }
             if !is_uuid(&uuid) {
-                return Err(format!("Ligne {} : uuid invalide.", row + 2));
+                return Err(format!("Row {}: invalid uuid.", row + 2));
             }
             if !uuids.insert(uuid.clone()) {
-                return Err(format!("Ligne {} : uuid dupliqué.", row + 2));
+                return Err(format!("Row {}: duplicate uuid.", row + 2));
             }
             let environment = value("environment").to_owned();
             if !matches!(environment.as_str(), "production" | "paper") {
                 return Err(format!(
-                    "Ligne {} : environment doit être production ou paper.",
+                    "Row {}: environment must be production or paper.",
                     row + 2
                 ));
             }
             for column in ["ibkr_login", "ibkr_account_id", "portfolio_name"] {
                 if value(column).is_empty() {
-                    return Err(format!("Ligne {} : {column} est requis.", row + 2));
+                    return Err(format!("Row {}: {column} is required.", row + 2));
                 }
             }
             let mut query_ids = BTreeMap::new();
@@ -188,14 +186,14 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
                     query_ids.insert(
                         query_type.to_owned(),
                         raw.parse().map_err(|_| {
-                            format!("Ligne {} : {column} doit être un entier positif.", row + 2)
+                            format!("Row {}: {column} must be a positive integer.", row + 2)
                         })?,
                     );
                 }
             }
             if query_ids.is_empty() || query_ids.values().any(|id| *id == 0) {
                 return Err(format!(
-                    "Ligne {} : au moins une Flex Query positive est requise.",
+                    "Row {}: at least one positive Flex Query is required.",
                     row + 2
                 ));
             }

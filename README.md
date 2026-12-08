@@ -216,6 +216,10 @@ space-containing paths, and the absence of Flex tokens from visible output and
 exported CSV files. The current Store is a transitional encrypted format, not
 an interoperable KDBX implementation.
 
+The download integration test runs the CLI against a local simulated Flex HTTP
+service. `IBKR_FLEX_BASE_URL` is a test hook used by that scenario; normal use
+continues to call the Interactive Brokers Flex service.
+
 Releases are rebuilt from an existing `vX.Y.Z` tag. The workflow checks out the
 tagged commit, validates the package version, tests and packages every required
 platform, then generates `SHA256SUMS`. It creates or reuses a draft release and

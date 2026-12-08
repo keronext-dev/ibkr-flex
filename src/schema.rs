@@ -19,7 +19,7 @@ pub fn schema_for_report(
 ) -> Result<Schema> {
     let type_dir = schema_dir.join(query_type);
     let entries = fs::read_dir(&type_dir)
-        .map_err(|error| format!("Impossible de lire {} : {error}", type_dir.display()))?;
+        .map_err(|error| format!("Unable to read {}: {error}", type_dir.display()))?;
     let mut schema_paths = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
@@ -38,12 +38,12 @@ pub fn schema_for_report(
     match matches.len() {
         1 => Ok(matches.pop().expect("one schema").1),
         0 => Err(format!(
-            "Aucun schéma applicable à la date de traitement {} dans {}.",
+            "No schema applies to processing date {} in {}.",
             processing_date.format("%Y-%m-%d"),
             type_dir.display()
         )),
         _ => Err(format!(
-            "Plusieurs schémas sont applicables à la date de traitement {} dans {} : les périodes de validité se chevauchent.",
+            "Multiple schemas apply to processing date {} in {}: validity periods overlap.",
             processing_date.format("%Y-%m-%d"),
             type_dir.display()
         )),
@@ -53,22 +53,19 @@ pub fn schema_for_report(
 pub fn report_end_from_filename(file: &Path) -> Result<NaiveDate> {
     if file.extension().and_then(|extension| extension.to_str()) != Some("csv") {
         return Err(
-            "Le fichier CSV doit être nommé YYYY, YYYY-MM, YYYY-MM-DD ou <début>_to_<fin>.csv."
+            "The CSV file must be named YYYY, YYYY-MM, YYYY-MM-DD, or <start>_to_<end>.csv."
                 .to_owned(),
         );
     }
     let period = file
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .ok_or("Le fichier CSV doit contenir une période valide.")?;
+        .ok_or("The CSV file must contain a valid period.")?;
     if let Some((date_start, date_end)) = period.split_once("_to_") {
         let date_start = parse_day(date_start)?;
         let date_end = parse_day(date_end)?;
         if date_end < date_start {
-            return Err(
-                "La date de fin du fichier CSV doit être postérieure à la date de début."
-                    .to_owned(),
-            );
+            return Err("The CSV file end date must be on or after its start date.".to_owned());
         }
         return Ok(date_end);
     }
@@ -76,17 +73,17 @@ pub fn report_end_from_filename(file: &Path) -> Result<NaiveDate> {
         4 => {
             let year = period
                 .parse::<i32>()
-                .map_err(|_| "Le fichier CSV doit contenir une période valide.".to_owned())?;
+                .map_err(|_| "The CSV file must contain a valid period.".to_owned())?;
             NaiveDate::from_ymd_opt(year, 12, 31)
-                .ok_or("Le fichier CSV doit contenir une période valide.".to_owned())
+                .ok_or("The CSV file must contain a valid period.".to_owned())
         }
         7 => {
             let month = NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d")
-                .map_err(|_| "Le fichier CSV doit contenir une période valide.".to_owned())?;
+                .map_err(|_| "The CSV file must contain a valid period.".to_owned())?;
             Ok(last_day(month))
         }
         10 => parse_day(period),
-        _ => Err("Le fichier CSV doit contenir une période valide.".to_owned()),
+        _ => Err("The CSV file must contain a valid period.".to_owned()),
     }
 }
 
@@ -97,15 +94,15 @@ pub(crate) fn read_json<T: for<'a> Deserialize<'a>>(path: impl AsRef<Path>) -> R
 
 fn schema_covers_processing_date(schema: &Schema, processing_date: NaiveDate) -> Result<bool> {
     if schema.version_number.trim().is_empty() {
-        return Err("version_number ne doit pas être vide.".to_owned());
+        return Err("version_number must not be empty.".to_owned());
     }
     let date_start = NaiveDate::parse_from_str(&schema.date_start, "%Y-%m-%d")
-        .map_err(|_| "date_start doit être au format YYYY-MM-DD.".to_owned())?;
+        .map_err(|_| "date_start must use YYYY-MM-DD format.".to_owned())?;
     let date_end = if let Some(date_end) = &schema.date_end {
         let date_end = NaiveDate::parse_from_str(date_end, "%Y-%m-%d")
-            .map_err(|_| "date_end doit être au format YYYY-MM-DD.".to_owned())?;
+            .map_err(|_| "date_end must use YYYY-MM-DD format.".to_owned())?;
         if date_end < date_start {
-            return Err("date_end doit être postérieure ou égale à date_start.".to_owned());
+            return Err("date_end must be on or after date_start.".to_owned());
         }
         Some(date_end)
     } else {
@@ -116,7 +113,7 @@ fn schema_covers_processing_date(schema: &Schema, processing_date: NaiveDate) ->
 
 fn parse_day(value: &str) -> Result<NaiveDate> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d")
-        .map_err(|_| "Le fichier CSV doit contenir une période valide.".to_owned())
+        .map_err(|_| "The CSV file must contain a valid period.".to_owned())
 }
 
 fn last_day(month: NaiveDate) -> NaiveDate {
