@@ -42,6 +42,12 @@
 
 ## Configuration locale
 
+- [x] Introduce a storage-agnostic `CredentialStore` contract. Collection
+  download and direct `fetch` resolve their Flex token through that contract;
+  the transitional encrypted vault is composed at the CLI boundary and an
+  in-memory implementation covers deterministic tests. A KDBX adapter can
+  implement the same contract later without changing collection code; it is
+  not implemented or claimed as interoperable yet.
 - [x] Do not load a `.env` file implicitly. Interactive use keeps Flex tokens
   in the local encrypted vault; automation receives variables explicitly from
   its execution environment. Both interactive and direct downloads accept a

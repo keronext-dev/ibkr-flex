@@ -5,9 +5,37 @@ use keronext_vault_core::EncryptedVault;
 const CONFIG_PREFIX: &str = "vault:ibkr-flex-config:";
 const TOKEN_PREFIX: &str = "vault:ibkr-flex-token:";
 
+/// Returns the opaque credential reference used by the collection engine.
+/// The UUID is public configuration metadata; the returned reference never
+/// embeds the token value.
+pub fn token_reference(
+    uuid: &str,
+) -> Result<keronext_credentials_core::CredentialReference, String> {
+    keronext_credentials_core::CredentialReference::parse(format!("{TOKEN_PREFIX}{uuid}"))
+        .map_err(|_| format!("Invalid store configuration: {uuid}."))
+}
+
 pub fn load(
     vault: &EncryptedVault,
     passphrase: &str,
+) -> crate::Result<Vec<CollectionConfiguration>> {
+    load_entries(vault, passphrase, true)
+}
+
+/// Loads collection metadata without materialising Flex tokens in the returned
+/// configurations. Download paths must obtain the token through a
+/// `CredentialStore` instead.
+pub fn load_metadata(
+    vault: &EncryptedVault,
+    passphrase: &str,
+) -> crate::Result<Vec<CollectionConfiguration>> {
+    load_entries(vault, passphrase, false)
+}
+
+fn load_entries(
+    vault: &EncryptedVault,
+    passphrase: &str,
+    include_tokens: bool,
 ) -> crate::Result<Vec<CollectionConfiguration>> {
     let mut entries = vault
         .snapshot(passphrase)
@@ -23,9 +51,11 @@ pub fn load(
             .expect("snapshot key exists");
         let mut configuration: CollectionConfiguration = toml::from_str(&value.expose())
             .map_err(|_| format!("Invalid store configuration: {uuid}."))?;
-        configuration.flex_token = entries
-            .remove(&format!("{TOKEN_PREFIX}{uuid}"))
-            .map(SecretValue::expose);
+        if include_tokens {
+            configuration.flex_token = entries
+                .remove(&format!("{TOKEN_PREFIX}{uuid}"))
+                .map(SecretValue::expose);
+        }
         configurations.push(configuration);
     }
     configurations.sort_by(|left, right| left.uuid.cmp(&right.uuid));
@@ -139,6 +169,10 @@ mod tests {
         let configurations = load(&vault, "passphrase").unwrap();
         assert_eq!(configurations.len(), 1);
         assert_eq!(configurations[0].flex_token.as_deref(), Some("token"));
+        assert_eq!(
+            load_metadata(&vault, "passphrase").unwrap()[0].flex_token,
+            None
+        );
         let _ = std::fs::remove_file(path);
     }
 }

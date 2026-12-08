@@ -7,6 +7,7 @@ use ibkr_flex_core::{
     SynchronizationStrategy, export_collection_configurations, parse_collection_configurations,
     preview_synchronization,
 };
+use keronext_credentials_core::CredentialStore;
 use keronext_vault_core::EncryptedVault;
 use std::{
     env, fs,
@@ -224,7 +225,13 @@ async fn interactive(args: &[String]) -> Result<()> {
             ],
         )?;
         match action {
-            0 => download_collection_reports(&vault, &passphrase, &archive_root).await?,
+            0 => {
+                let credentials = vault
+                    .unlock(&passphrase)
+                    .map_err(|_| "Incorrect password or unreadable vault.".to_owned())?;
+                let configurations = collection_store::load_metadata(&vault, &passphrase)?;
+                download_collection_reports(&credentials, &configurations, &archive_root).await?
+            }
             1 => complete_missing_tokens(&vault, &passphrase)?,
             2 => print_configurations(&collection_store::load(&vault, &passphrase)?)?,
             3 => return Ok(()),
@@ -233,12 +240,11 @@ async fn interactive(args: &[String]) -> Result<()> {
     }
 }
 
-async fn download_collection_reports(
-    vault: &EncryptedVault,
-    passphrase: &str,
+async fn download_collection_reports<C: CredentialStore>(
+    credentials: &C,
+    configurations: &[ibkr_flex_core::CollectionConfiguration],
     archive_root: &Path,
 ) -> Result<()> {
-    let configurations = collection_store::load(vault, passphrase)?;
     if configurations.is_empty() {
         return Err("No configuration in the store.".to_owned());
     }
@@ -269,10 +275,7 @@ async fn download_collection_reports(
         vec![(kind.clone(), configuration.query_ids[kind])]
     };
     let period = choose_period()?;
-    let token = configuration
-        .flex_token
-        .clone()
-        .ok_or_else(|| format!("Missing Flex token for {}.", configuration.portfolio_name))?;
+    let token = flex_token(credentials, configuration)?;
     let total = query_types.len();
     let mut summary = DownloadSummary::default();
     for (index, (query_type, query_id)) in query_types.into_iter().enumerate() {
@@ -449,7 +452,24 @@ async fn fetch(args: &[String]) -> Result<()> {
     }
     let date_range = date_range(args)?;
     let uuid = option(args, "--uuid").ok_or("--uuid is required.")?;
-    let (query_id, token, root) = fetch_configuration(args, uuid, query_type)?;
+    let vault = config_vault(args)?;
+    let passphrase = vault_passphrase(args)?;
+    let configuration = collection_store::load_metadata(&vault, &passphrase)?
+        .into_iter()
+        .find(|configuration| configuration.uuid == uuid)
+        .ok_or_else(|| format!("Unknown configuration: {uuid}."))?;
+    let query_id = configuration
+        .query_ids
+        .get(query_type)
+        .ok_or_else(|| format!("Unknown Flex Query for {uuid}: {query_type}"))?
+        .to_string();
+    let credentials = vault
+        .unlock(&passphrase)
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    let token = flex_token(&credentials, &configuration)?;
+    let root = option(args, "--root")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_ARCHIVE_ROOT));
 
     download_and_archive(
         query_type,
@@ -502,31 +522,15 @@ fn archive_destination(
     root
 }
 
-fn fetch_configuration(
-    args: &[String],
-    uuid: &str,
-    query_type: &str,
-) -> Result<(String, String, PathBuf)> {
-    let vault = config_vault(args)?;
-    let passphrase = vault_passphrase(args)?;
-    let configuration = collection_store::load(&vault, &passphrase)?
-        .into_iter()
-        .find(|configuration| configuration.uuid == uuid)
-        .ok_or_else(|| format!("Unknown configuration: {uuid}."))?;
-    let query_id = configuration
-        .query_ids
-        .get(query_type)
-        .ok_or_else(|| format!("Unknown Flex Query for {uuid}: {query_type}"))?;
-    let root = option(args, "--root")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_ARCHIVE_ROOT));
-    Ok((
-        query_id.to_string(),
-        configuration
-            .flex_token
-            .ok_or_else(|| format!("Missing Flex token for {uuid}."))?,
-        root,
-    ))
+fn flex_token<C: CredentialStore>(
+    credentials: &C,
+    configuration: &ibkr_flex_core::CollectionConfiguration,
+) -> Result<String> {
+    let token_reference = collection_store::token_reference(&configuration.uuid)?;
+    credentials
+        .get(&token_reference)
+        .map_err(|_| format!("Missing Flex token for {}.", configuration.portfolio_name))
+        .map(keronext_credentials_core::SecretValue::expose)
 }
 
 fn validate(args: &[String]) -> Result<()> {
@@ -716,6 +720,8 @@ fn last_day(month: NaiveDate) -> NaiveDate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keronext_credentials_core::{CredentialReference, InMemoryCredentialStore, SecretValue};
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_month_and_day_date_specs() {
@@ -791,5 +797,25 @@ mod tests {
             destination,
             PathBuf::from("data/perso/cash/2026/2026-11.csv")
         );
+    }
+
+    #[test]
+    fn resolves_a_collection_token_through_an_injected_credential_store() {
+        let configuration = ibkr_flex_core::CollectionConfiguration {
+            uuid: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+            ibkr_login: "alice".to_owned(),
+            environment: "production".to_owned(),
+            ibkr_account_id: "U1".to_owned(),
+            portfolio_name: "Demo".to_owned(),
+            flex_token: None,
+            query_ids: BTreeMap::from([("cash".to_owned(), 42)]),
+        };
+        let reference =
+            CredentialReference::parse(format!("vault:ibkr-flex-token:{}", configuration.uuid))
+                .unwrap();
+        let mut credentials = InMemoryCredentialStore::default();
+        credentials.put(reference, SecretValue::new("token"));
+
+        assert_eq!(flex_token(&credentials, &configuration).unwrap(), "token");
     }
 }

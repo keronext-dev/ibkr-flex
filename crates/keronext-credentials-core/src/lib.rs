@@ -1,17 +1,8 @@
-//! Stable, storage-agnostic contracts for credentials used by local Keronext
-//! clients. This crate deliberately contains no persistence or cryptography.
+//! Stable, storage-agnostic contracts for credentials used by local clients.
+//! This crate deliberately contains no persistence, cryptography, broker, or
+//! product-specific credential type.
 
-use std::{env, fmt};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CredentialKind {
-    IbkrFlexWebServiceToken,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CredentialScope {
-    LocalPortfolioProfile { profile: String },
-}
+use std::{collections::BTreeMap, env, fmt};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CredentialReference(String);
@@ -62,12 +53,7 @@ impl fmt::Debug for SecretValue {
 }
 
 pub trait CredentialStore {
-    fn resolve(
-        &self,
-        reference: &CredentialReference,
-        expected_kind: CredentialKind,
-        scope: &CredentialScope,
-    ) -> Result<SecretValue, CredentialError>;
+    fn get(&self, reference: &CredentialReference) -> Result<SecretValue, CredentialError>;
 }
 
 /// Non-persistent resolver intended for automation and the migration period.
@@ -75,12 +61,7 @@ pub trait CredentialStore {
 pub struct EnvironmentCredentialStore;
 
 impl CredentialStore for EnvironmentCredentialStore {
-    fn resolve(
-        &self,
-        reference: &CredentialReference,
-        _expected_kind: CredentialKind,
-        _scope: &CredentialScope,
-    ) -> Result<SecretValue, CredentialError> {
+    fn get(&self, reference: &CredentialReference) -> Result<SecretValue, CredentialError> {
         let variable = reference
             .as_str()
             .strip_prefix("env:")
@@ -90,6 +71,29 @@ impl CredentialStore for EnvironmentCredentialStore {
             return Err(CredentialError::NotAvailable);
         }
         Ok(SecretValue(secret))
+    }
+}
+
+/// Deterministic store for tests and for callers that assemble credentials
+/// outside a local vault. It intentionally has no persistence.
+#[derive(Default)]
+pub struct InMemoryCredentialStore {
+    entries: BTreeMap<String, String>,
+}
+
+impl InMemoryCredentialStore {
+    pub fn put(&mut self, reference: CredentialReference, value: SecretValue) {
+        self.entries.insert(reference.0, value.expose());
+    }
+}
+
+impl CredentialStore for InMemoryCredentialStore {
+    fn get(&self, reference: &CredentialReference) -> Result<SecretValue, CredentialError> {
+        self.entries
+            .get(reference.as_str())
+            .cloned()
+            .map(SecretValue::new)
+            .ok_or(CredentialError::NotAvailable)
     }
 }
 
@@ -138,5 +142,13 @@ mod tests {
     fn secret_values_are_redacted_in_debug_output() {
         let value = SecretValue("do-not-log".to_owned());
         assert_eq!(format!("{value:?}"), "[REDACTED]");
+    }
+
+    #[test]
+    fn in_memory_store_is_an_interchangeable_credential_source() {
+        let reference = CredentialReference::parse("test:flex-token").unwrap();
+        let mut store = InMemoryCredentialStore::default();
+        store.put(reference.clone(), SecretValue::new("secret"));
+        assert_eq!(store.get(&reference).unwrap().expose(), "secret");
     }
 }

@@ -11,7 +11,9 @@ use aes_gcm::{
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use keronext_credentials_core::{CredentialError, CredentialReference, SecretValue};
+use keronext_credentials_core::{
+    CredentialError, CredentialReference, CredentialStore, SecretValue,
+};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -135,6 +137,14 @@ pub struct EncryptedVault {
     kdf: KdfParameters,
 }
 
+/// A vault that has been unlocked by the composition layer. Collection code
+/// receives this generic credential source rather than a vault path or a
+/// password prompt.
+pub struct UnlockedVault<'vault, 'passphrase> {
+    vault: &'vault EncryptedVault,
+    passphrase: &'passphrase str,
+}
+
 impl EncryptedVault {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
@@ -163,6 +173,19 @@ impl EncryptedVault {
             return Err(VaultError::AlreadyInitialized);
         }
         self.write(&PlaintextDocument::default(), passphrase)
+    }
+
+    /// Verifies the opening secret once and returns a storage-agnostic
+    /// credential source. It does not expose the vault format to callers.
+    pub fn unlock<'vault, 'passphrase>(
+        &'vault self,
+        passphrase: &'passphrase str,
+    ) -> Result<UnlockedVault<'vault, 'passphrase>, VaultError> {
+        self.read(passphrase)?;
+        Ok(UnlockedVault {
+            vault: self,
+            passphrase,
+        })
     }
 
     pub fn get(
@@ -325,6 +348,14 @@ impl EncryptedVault {
                 .map_err(|_| VaultError::InvalidDocument)?
                 .as_bytes(),
         )
+    }
+}
+
+impl CredentialStore for UnlockedVault<'_, '_> {
+    fn get(&self, reference: &CredentialReference) -> Result<SecretValue, CredentialError> {
+        self.vault
+            .get(reference, self.passphrase)
+            .map_err(|_| CredentialError::NotAvailable)
     }
 }
 
@@ -588,6 +619,32 @@ mod tests {
             VaultError::UnlockFailed
         );
         let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn unlocked_vault_implements_the_generic_credential_store() {
+        let file = path("credential-store.toml");
+        let vault = EncryptedVault::with_kdf(
+            &file,
+            KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        vault.initialize("passphrase").unwrap();
+        let reference = CredentialReference::parse("vault:flex-token").unwrap();
+        vault
+            .put(&reference, SecretValue::new("token"), "passphrase")
+            .unwrap();
+        assert_eq!(
+            CredentialStore::get(&vault.unlock("passphrase").unwrap(), &reference)
+                .unwrap()
+                .expose(),
+            "token"
+        );
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]
