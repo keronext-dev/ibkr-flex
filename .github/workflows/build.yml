@@ -7,6 +7,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Include the macOS build with Linux and Windows
+        required: false
+        type: boolean
+        default: false
+      macos_only:
+        description: Run only the macOS build
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: "30 2 * * *"
 
@@ -57,27 +68,51 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
+  select-platforms:
+    name: Select build platforms
+    needs: nightly-changes
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    runs-on: ubuntu-22.04
+    steps:
+      - id: platforms
+        name: Select platforms for this trigger
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          ENABLE_MACOS: ${{ vars.ENABLE_MACOS }}
+          INCLUDE_MACOS: ${{ inputs.include_macos }}
+          MACOS_ONLY: ${{ inputs.macos_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          linux='{"name":"Linux x86_64","platform":"linux","runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","binary":"target/x86_64-unknown-linux-gnu/release/ibkr-flex-cli"}'
+          windows='{"name":"Windows x86_64","platform":"windows","runner":"windows-latest","target":"x86_64-pc-windows-msvc","binary":"target/x86_64-pc-windows-msvc/release/ibkr-flex-cli.exe"}'
+          macos='{"name":"macOS ARM64","platform":"macos","runner":"macos-15","target":"aarch64-apple-darwin","binary":"target/aarch64-apple-darwin/release/ibkr-flex-cli"}'
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$MACOS_ONLY" == "true" ]]; then
+            selected="$macos"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$INCLUDE_MACOS" == "true" ]] || \
+               [[ "$EVENT_NAME" == "pull_request" && "$BASE_REF" == "main" ]] || \
+               [[ "$EVENT_NAME" != "workflow_dispatch" && "$ENABLE_MACOS" == "true" ]]; then
+            selected="$linux,$windows,$macos"
+          else
+            selected="$linux,$windows"
+          fi
+
+          echo "matrix={\"include\":[$selected]}" >> "$GITHUB_OUTPUT"
+
   native-build:
     name: ${{ matrix.name }}
-    needs: nightly-changes
-    if: needs.nightly-changes.outputs.changed == 'true'
+    needs:
+      - nightly-changes
+      - select-platforms
+    if: >
+      needs.nightly-changes.outputs.changed == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Linux x86_64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            binary: target/x86_64-unknown-linux-gnu/release/ibkr-flex-cli
-          - name: Windows x86_64
-            runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            binary: target/x86_64-pc-windows-msvc/release/ibkr-flex-cli.exe
-          - name: macOS ARM64
-            runner: macos-latest
-            target: aarch64-apple-darwin
-            binary: target/aarch64-apple-darwin/release/ibkr-flex-cli
+      matrix: ${{ fromJSON(needs.select-platforms.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
