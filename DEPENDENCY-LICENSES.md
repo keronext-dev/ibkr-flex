@@ -35,6 +35,21 @@ The full text is in [`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES), copied into
 every release archive with the binary. This is a documented policy decision,
 not a complete legal audit.
 
+## Common Keronext policy updates
+
+`CC0-1.0` is globally allowed by the common Keronext Rust policy following the
+qualification of `tiny-keccak 2.0.2`, a transitive dependency of Rhai in the
+private Keronext workspace. The CC0 waiver does not impose source disclosure
+on Keronext proprietary code; patent and warranty limitations remain part of
+the component review.
+
+The same qualification found `smartstring 1.0.1` declared as `MPL-2.0+`, with
+no permissive alternative in its locked source package. Keronext uses a
+per-crate MPL exception only where that package is present, together with
+release notices and access to the exact source archive. `ibkr-flex` does not
+resolve `smartstring`, so it deliberately has no unused exception for it. MPL
+remains rejected by default in this repository.
+
 ## Follow-up assessments
 
 `cargo-about 0.9.3` was assessed as a candidate for generating complete
