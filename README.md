@@ -208,10 +208,17 @@ pre-1.0 and may change in a future explicitly announced release.
 
 ## Continuous integration and releases
 
-GitHub Actions validates formatting, Clippy, tests, and the compiled binary on
-Linux x86_64, Windows x86_64, and macOS ARM64 for pull requests and manual
-runs. Branch pushes run the Linux check first. The binary integration scenario
-covers `--help`, `--version`, encrypted-store import/list/export, Unicode and
+Development uses short `feature/*`, `fix/*`, and `chore/*` branches with Draft
+Pull Requests into `main`. The required local commands, merge rules, workflow
+responsibilities, and GitHub branch-protection settings are documented in
+[DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKFLOW.md).
+
+GitHub Actions separates CI quality/security/licences from release builds: CI
+checks formatting, Clippy, tests, RustSec advisories and dependency licences;
+the build workflow compiles and smoke-tests Linux x86_64, Windows x86_64, and
+macOS ARM64. Feature branches run through their PR only, and obsolete runs are
+cancelled when a newer commit is pushed. The binary integration scenario covers
+`--help`, `--version`, encrypted-store import/list/export, Unicode and
 space-containing paths, and the absence of Flex tokens from visible output and
 exported CSV files. The current Store is a transitional encrypted format, not
 an interoperable KDBX implementation.
@@ -220,29 +227,26 @@ The download integration test runs the CLI against a local simulated Flex HTTP
 service. `IBKR_FLEX_BASE_URL` is a test hook used by that scenario; normal use
 continues to call the Interactive Brokers Flex service.
 
-Releases are rebuilt from an existing `vX.Y.Z` tag. The workflow checks out the
-tagged commit, validates the package version, tests and packages every required
-platform, then generates `SHA256SUMS`. It creates or reuses a draft release and
-publishes it only after the complete build matrix succeeds. Existing release
-assets are never overwritten: resolve a failed draft explicitly before rerunning
-the workflow.
+Releases are rebuilt only from an existing `vX.Y.Z` tag whose commit is
+reachable from `main`. The workflow validates the package version, packages
+every required platform, then generates `SHA256SUMS`. It creates or reuses a
+draft release and publishes it only after the complete build matrix succeeds.
+Existing release assets are never overwritten: resolve a failed draft
+explicitly before rerunning the tag workflow.
 
 Dependency licences are enforced in CI and before every release with pinned
 `cargo-deny 0.22.3`. Install and run the same check locally with:
 
 ```sh
 cargo install --locked cargo-deny --version 0.22.3
-cargo deny --locked --all-features \
-  --target x86_64-unknown-linux-gnu \
-  --target x86_64-pc-windows-msvc \
-  --target aarch64-apple-darwin \
-  check licenses
+./scripts/check-quality.sh
+./scripts/check-security-and-licenses.sh
 ```
 
 The allow-list and the current qualification result are documented in
 [deny.toml](deny.toml) and [DEPENDENCY-LICENSES.md](DEPENDENCY-LICENSES.md).
-The check is intentionally blocking: do not add licence exceptions merely to
-make a build pass.
+The checks are intentionally blocking: do not add licence or advisory
+exceptions merely to make a build pass.
 
 The interactive terminal rendering, window resizing, and OS security warnings
 remain manual checks. Simulated HTTP download scenarios and pseudo-terminal
