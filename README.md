@@ -227,6 +227,23 @@ publishes it only after the complete build matrix succeeds. Existing release
 assets are never overwritten: resolve a failed draft explicitly before rerunning
 the workflow.
 
+Dependency licences are enforced in CI and before every release with pinned
+`cargo-deny 0.22.3`. Install and run the same check locally with:
+
+```sh
+cargo install --locked cargo-deny --version 0.22.3
+cargo deny --locked --all-features \
+  --target x86_64-unknown-linux-gnu \
+  --target x86_64-pc-windows-msvc \
+  --target aarch64-apple-darwin \
+  check licenses
+```
+
+The allow-list and the current qualification result are documented in
+[deny.toml](deny.toml) and [DEPENDENCY-LICENSES.md](DEPENDENCY-LICENSES.md).
+The check is intentionally blocking: do not add licence exceptions merely to
+make a build pass.
+
 The interactive terminal rendering, window resizing, and OS security warnings
 remain manual checks. Simulated HTTP download scenarios and pseudo-terminal
 tests are deliberately tracked as follow-up work; no platform is declared

@@ -20,6 +20,17 @@
   download-artifact v8.0.0. Every SHA is annotated with its semantic version.
 - [ ] Ajouter l'audit des dépendances, SBOM, attestations de provenance et
   signatures des binaires.
+  - [x] Ajouter `cargo-deny 0.22.3` pour les licences : politique restrictive,
+    CI GitHub Actions et release bloquantes, sur fonctionnalités Cargo et
+    cibles Linux, Windows et macOS. Qualification documentée dans
+    `DEPENDENCY-LICENSES.md` ; exception ciblée documentée pour
+    `webpki-roots 1.0.9` (`CDLA-Permissive-2.0`) et notice complète incluse
+    dans chaque archive de release, sans autorisation globale de cette licence.
+  - [x] Évaluer `cargo-about` pour générer les notices : différé à l'incrément
+    SBOM/provenance afin d'éviter un second outil et ses templates dans la CI
+    tant que seule l'exception CDLA nécessite une notice dédiée.
+  - [ ] Évaluer `rustls-platform-verifier` pour l'intégration au magasin de
+    confiance système : sujet TLS distinct de la licence, sans blocage MVP.
 - [x] Exécuter un test d'intégration du véritable binaire sur chaque runner :
   `--help`, `--version`, import/list/export atomique du Store chiffré, chemins
   avec espaces et Unicode, et absence de token Flex dans les sorties et CSV

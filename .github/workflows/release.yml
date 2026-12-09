@@ -44,9 +44,43 @@ jobs:
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
+  license-audit:
+    name: Enforce dependency license policy
+    needs: resolve-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install pinned cargo-deny
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_root="$RUNNER_TEMP/cargo-deny-0.22.3"
+          cargo install --locked cargo-deny --version 0.22.3 --root "$tool_root"
+          echo "$tool_root/bin" >> "$GITHUB_PATH"
+
+      - name: Check all distributed targets and Cargo features
+        shell: bash
+        run: |
+          cargo deny --locked --all-features \
+            --target x86_64-unknown-linux-gnu \
+            --target x86_64-pc-windows-msvc \
+            --target aarch64-apple-darwin \
+            check licenses
+
   build-and-test:
     name: Build and test ${{ matrix.release_os }} ${{ matrix.release_arch }}
-    needs: resolve-release
+    needs:
+      - resolve-release
+      - license-audit
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -111,7 +145,7 @@ jobs:
           directory="ibkr-flex-${RELEASE_TAG}-${{ matrix.release_os }}-${{ matrix.release_arch }}"
           mkdir -p "dist/${directory}" extracted
           cp "target/${{ matrix.target }}/release/ibkr-flex-cli" "dist/${directory}/"
-          cp README.md LICENSE "dist/${directory}/"
+          cp README.md LICENSE THIRD_PARTY_LICENSES "dist/${directory}/"
           tar -C dist -czf "$archive" "$directory"
           tar -tzf "$archive"
           tar -xzf "$archive" -C extracted
@@ -132,7 +166,7 @@ jobs:
           $directory = "ibkr-flex-$env:RELEASE_TAG-${{ matrix.release_os }}-${{ matrix.release_arch }}"
           New-Item -ItemType Directory -Force -Path "dist/$directory", "extracted" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/ibkr-flex-cli.exe" "dist/$directory/"
-          Copy-Item README.md, LICENSE "dist/$directory/"
+          Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES "dist/$directory/"
           Compress-Archive -Path "dist/$directory" -DestinationPath $archive
           Expand-Archive -Path $archive -DestinationPath extracted
           & "extracted/$directory/ibkr-flex-cli.exe" --version

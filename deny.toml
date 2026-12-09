@@ -1,0 +1,22 @@
+# Keronext dependency licensing policy.
+#
+# Licenses not listed below are rejected. An exception requires an explicit,
+# documented validation; do not expand this list merely to make CI pass.
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.95
+
+# `webpki-roots` distributes CA root certificate data under this licence. This
+# narrowly scoped exception was approved for the dependency only; it must not
+# be promoted to the global allow-list. See THIRD_PARTY_LICENSES.
+exceptions = [
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
