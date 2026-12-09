@@ -2,17 +2,32 @@
 
 ## CI/CD et release
 
-- [x] Ajouter une CI GitHub Actions : formatage, Clippy, tests et smoke tests
-  sur Linux x86_64, Windows x86_64 et macOS ARM64 pour les pull requests et
-  les déclenchements manuels ; les pushes de branche gardent le contrôle Linux
-  rapide.
-- [x] Run the Windows/macOS matrix every night at 02:30 UTC only when the
-  default branch differs from the last successful scheduled CI run. Pushes
-  keep Linux-only validation; pull requests and manual runs retain the full
-  matrix.
-- [x] Ajouter une release en deux temps : le tag ou une exécution manuelle
-  reconstruit strictement le commit tagué, valide et archive les binaires ; la
-  publication GitHub n'intervient qu'après succès de toute la matrice P0, avec
+- [x] Adopter le workflow branches courtes + Draft PR vers `main` : CI
+  DevSecOps Linux et build/smoke-test multiplateforme sont séparés dans
+  `ci.yml` et `build.yml`; les pushes sont limités à `main`, les exécutions
+  obsolètes sont annulées et `release.yml` ne se déclenche que sur tag. Les
+  scripts locaux, la stratégie Squash et les réglages manuels de protection de
+  branche sont documentés dans `DEVELOPMENT_WORKFLOW.md`.
+- [ ] Configurer dans GitHub la branche par défaut `main`, le ruleset de PR et
+  les checks obligatoires documentés ; aucune approbation externe n'est requise
+  tant que le dépôt est maintenu par une seule personne.
+- [x] Ajouter un contrôle RustSec bloquant avec `cargo-deny` dans la CI et les
+  releases. Qualification initiale : des avis bloquent actuellement sur
+  `rustls`, `rustls-webpki`, `webpki-roots`, `tokio`, `url` et `serde_json` ;
+  `chrono` est signalé non maintenu. Aucune dépendance ni exception d'advisory
+  n'a été modifiée dans cet incrément.
+- [ ] Traiter les advisories RustSec par une mise à jour qualifiée des
+  dépendances, notamment le correctif `rustls >= 0.23.46`, sans contourner le
+  contrôle bloquant.
+
+- [x] Séparer CI et build : `ci.yml` exécute formatage, Clippy, tests et
+  contrôles DevSecOps sur PR et `main`; `build.yml` compile et smoke-teste les
+  trois plateformes sur les mêmes événements et chaque nuit à 02:30 UTC si
+  `main` a changé depuis la dernière nightly réussie. Les pushes de branches de
+  travail sont supprimés pour éviter les doublons avec les PR.
+- [x] Ajouter une release en deux temps déclenchée exclusivement par tag : elle
+  vérifie que le commit tagué est issu de `main`, valide et archive les
+  binaires, puis publie seulement après succès de toute la matrice P0 et des
   checksums SHA-256. Une release existante doit être un brouillon ; aucun asset
   n'est écrasé silencieusement.
 - [x] Run all pinned GitHub-maintained workflow actions on Node.js 24:
