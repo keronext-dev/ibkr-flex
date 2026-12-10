@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "pre-commit: impossible de trouver la racine Git." >&2
+  exit 1
+}
+cd "$repo_root"
+
+fail() {
+  echo "pre-commit: $*" >&2
+  exit 1
+}
+
+staged_rust=false
+while IFS= read -r -d '' path; do
+  case "$path" in
+    *.rs)
+      staged_rust=true
+      break
+      ;;
+  esac
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+if [[ "$staged_rust" == true ]]; then
+  command -v cargo >/dev/null 2>&1 ||
+    fail "Cargo est requis pour contrôler les fichiers Rust indexés. Installez Rustup, puis relancez le commit."
+
+  staged_tree="$(git write-tree)"
+  staged_workspace="$(mktemp -d)"
+  cleanup() {
+    rm -rf "$staged_workspace"
+  }
+  trap cleanup EXIT
+
+  git archive --format=tar "$staged_tree" | tar -xf - -C "$staged_workspace"
+  [[ -f "$staged_workspace/Cargo.toml" ]] ||
+    fail "Le Cargo.toml correspondant aux fichiers Rust indexés doit aussi être indexé."
+
+  if ! cargo fmt --manifest-path "$staged_workspace/Cargo.toml" --all -- --check; then
+    echo "pre-commit: le formatage Rust de l’index est incorrect." >&2
+    echo "Remédiation : cargo fmt --all, puis git add des fichiers corrigés." >&2
+    exit 1
+  fi
+fi
+
+command -v gitleaks >/dev/null 2>&1 ||
+  fail "Gitleaks est requis pour analyser l’index. Installez Gitleaks, puis relancez le commit."
+
+if ! gitleaks git --staged --redact --no-banner; then
+  echo "pre-commit: un secret potentiel a été détecté dans les changements indexés." >&2
+  echo "Retirez ou faites tourner le secret, corrigez le fichier, puis réindexez-le avec git add." >&2
+  exit 1
+fi
+

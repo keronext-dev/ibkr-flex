@@ -8,6 +8,10 @@
   obsolètes sont annulées et `release.yml` ne se déclenche que sur tag. Les
   scripts locaux, la stratégie Squash et les réglages manuels de protection de
   branche sont documentés dans `DEVELOPMENT_WORKFLOW.md`.
+- [x] Ajouter les hooks Git versionnés communs : le pré-commit vérifie le
+  formatage de l'index Rust et les secrets Gitleaks sans accès réseau, avec
+  installation/désinstallation explicites et documentation dans
+  `DEVELOPMENT_HOOKS.md`. Les hooks restent un complément local à la CI.
 - [ ] Configurer dans GitHub la branche par défaut `main`, le ruleset de PR et
   les checks obligatoires documentés ; aucune approbation externe n'est requise
   tant que le dépôt est maintenu par une seule personne.
