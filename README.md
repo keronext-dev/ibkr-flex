@@ -131,21 +131,27 @@ After a release build, the direct equivalent is:
 ./target/release/ibkr-flex-cli list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
-The interactive menu lets you choose the last complete month, a month, or a
-custom inclusive period. Non-interactive fetches default to the last complete
-calendar month. Each configuration is isolated by its UUID and writes to
-`downloads/<uuid>/<type>/<YYYY>/YYYY-MM.csv`:
+The interactive menu inventories the configured workspaces, then proposes the
+last twelve complete calendar months for each portfolio. It only downloads
+missing monthly reports and writes them to the resolved workspace as
+`<portfolio>/<query_type>/<YYYY>/flex.<query_id>.<QueryType>.<start>.<end>.csv`.
+The direct `fetch` command also accepts only a single calendar month; it
+defaults to the last complete month:
 
 ```sh
 cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
-Choose another local archive root for either the interactive menu or a direct
-fetch with `--root`; the UUID/type/year layout is retained below it:
+Choose another local archive root for a direct fetch with `--root`:
 
 ```sh
-cargo run -- interactive --root /chemin/vers/mes-archives
 cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --root /chemin/vers/mes-archives
+```
+
+Inspect the local monthly inventory and validation errors with:
+
+```sh
+cargo run -- inventory --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 ### Build and run the binary

@@ -29,6 +29,58 @@ fn command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ibkr-flex-cli"))
 }
 
+fn cash_csv() -> String {
+    [
+        "ClientAccountID",
+        "AccountAlias",
+        "Model",
+        "CurrencyPrimary",
+        "FXRateToBase",
+        "AssetClass",
+        "SubCategory",
+        "Symbol",
+        "Description",
+        "Conid",
+        "SecurityID",
+        "SecurityIDType",
+        "CUSIP",
+        "ISIN",
+        "FIGI",
+        "ListingExchange",
+        "UnderlyingConid",
+        "UnderlyingSymbol",
+        "UnderlyingSecurityID",
+        "UnderlyingListingExchange",
+        "Issuer",
+        "IssuerCountryCode",
+        "Multiplier",
+        "Strike",
+        "Expiry",
+        "Put/Call",
+        "PrincipalAdjustFactor",
+        "Date/Time",
+        "SettleDate",
+        "AvailableForTradingDate",
+        "Amount",
+        "Type",
+        "TradeID",
+        "Code",
+        "TransactionID",
+        "ReportDate",
+        "ExDate",
+        "ClientReference",
+        "ActionID",
+        "LevelOfDetail",
+        "SerialNumber",
+        "DeliveryType",
+        "CommodityType",
+        "Fineness",
+        "Weight",
+    ]
+    .join(",")
+        + "\n"
+}
+
 struct MockFlexService {
     base_url: String,
     requests: Arc<Mutex<Vec<String>>>,
@@ -247,7 +299,7 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
 
     let service = MockFlexService::start(vec![
         "<FlexStatementResponse><Status>Success</Status><ReferenceCode>reference-1</ReferenceCode></FlexStatementResponse>".to_owned(),
-        "ClientAccountID,TransactionID,Type\nU1234567,transaction-1,CASH\n".to_owned(),
+        cash_csv(),
     ]);
     let downloaded = command()
         .args([
@@ -274,10 +326,10 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
         .join("Portefeuille démo")
         .join("cash")
         .join("2026")
-        .join("2026-08.csv");
+        .join("flex.100000001.Cash.20260801.20260831.csv");
     assert_eq!(
         fs::read_to_string(destination).expect("read archived report"),
-        "ClientAccountID,TransactionID,Type\nU1234567,transaction-1,CASH\n"
+        cash_csv()
     );
 
     let requests = service.finish();
@@ -289,6 +341,144 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     assert!(requests[0].contains("td=20260831"));
     assert!(requests[1].contains("GET /GetStatement?"));
     assert!(requests[1].contains("q=reference-1"));
+
+    fs::remove_dir_all(&directory).expect("remove temporary directory");
+}
+
+#[test]
+fn binary_inventories_months_per_workspace_and_reports_excluded_files() {
+    const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+    let directory = temporary_directory();
+    let configuration = directory.join("configuration.csv");
+    let vault = directory.join("vault.secrets");
+    let first_root = directory.join("first-workspace");
+    let second_root = directory.join("second-workspace");
+    let workspace_csv = directory.join("workspace.csv");
+    fs::write(
+        &configuration,
+        format!(
+            "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token\n1,{UUID},perso,live,{FLEX_TOKEN},cash,100000001,yes\n"
+        ),
+    )
+    .expect("write configuration");
+    for root in [&first_root, &second_root] {
+        fs::create_dir_all(root.join("perso/cash/2026")).expect("create workspace directory");
+    }
+    fs::write(
+        &workspace_csv,
+        format!(
+            "workspace,path,uuid,regex\nfirst,{},{},\nsecond,{},{},\n",
+            first_root.display(),
+            UUID,
+            second_root.display(),
+            UUID,
+        ),
+    )
+    .expect("write workspace rules");
+
+    let imported = command()
+        .args([
+            "config",
+            "import",
+            configuration.to_str().expect("configuration path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+            "--strategy",
+            "merge",
+            "--confirm",
+            "APPLY",
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .status()
+        .expect("import configuration");
+    assert!(imported.success());
+    let imported_rules = command()
+        .args([
+            "config",
+            "workspace",
+            "import",
+            workspace_csv.to_str().expect("workspace path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .status()
+        .expect("import workspace rules");
+    assert!(imported_rules.success());
+    let all_match = command()
+        .args([
+            "config",
+            "workspace",
+            "strategy",
+            "ALL_MATCH",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .status()
+        .expect("configure ALL_MATCH");
+    assert!(all_match.success());
+
+    fs::write(
+        first_root.join("perso/cash/2026/flex.100000001.Cash.20260801.20260831.csv"),
+        cash_csv(),
+    )
+    .expect("write first monthly report");
+    fs::write(
+        first_root.join("perso/cash/2026/user-copy-20260804-20260831.csv"),
+        cash_csv(),
+    )
+    .expect("write duplicate monthly report");
+    fs::write(
+        second_root.join("perso/cash/2026/user-file-20260704-20260731.csv"),
+        cash_csv(),
+    )
+    .expect("write second monthly report");
+    fs::write(
+        first_root.join("perso/cash/2026/history-20260731-20260801.csv"),
+        cash_csv(),
+    )
+    .expect("write multi-month report");
+    fs::write(
+        second_root.join("perso/cash/2026/no-period.csv"),
+        cash_csv(),
+    )
+    .expect("write non-conforming report");
+
+    let inventory = command()
+        .args([
+            "inventory",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("build monthly inventory");
+    assert_eq!(inventory.status.code(), Some(1));
+    let stdout = String::from_utf8(inventory.stdout).expect("inventory stdout UTF-8");
+    let stderr = String::from_utf8(inventory.stderr).expect("inventory stderr UTF-8");
+    assert!(
+        stdout.contains(
+            "Monthly inventory: 2 available unit(s), 2 issue(s), 1 duplicate warning(s)."
+        ),
+        "unexpected inventory stdout: {stdout}"
+    );
+    assert!(stdout.contains("AVAILABLE first / perso / cash / 202608"));
+    assert!(stdout.contains("AVAILABLE second / perso / cash / 202607"));
+    assert!(stderr.contains("multi-month file excluded from monthly inventory."));
+    assert!(stderr.contains("filename must contain exactly two YYYYMMDD dates."));
+    assert!(stderr.contains("WARNING multiple valid files for first / perso / cash / 202608:"));
+    assert!(stderr.contains("flex.100000001.Cash.20260801.20260831.csv"));
+    assert!(stderr.contains("user-copy-20260804-20260831.csv"));
 
     fs::remove_dir_all(&directory).expect("remove temporary directory");
 }
@@ -555,7 +745,7 @@ fn binary_validates_a_report_and_reports_schema_errors() {
     assert!(
         String::from_utf8(invalid.stderr)
             .expect("invalid validation stderr UTF-8")
-            .starts_with("Error: CSV columns do not match the schema.")
+            .starts_with("Error: CSV header does not match the schema:")
     );
 
     fs::remove_dir_all(&directory).expect("remove temporary directory");

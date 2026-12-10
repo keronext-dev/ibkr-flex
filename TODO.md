@@ -86,9 +86,9 @@
   coffre sans écrasement implicite, commandes `config workspace add|import`,
   `list workspaces|portfolios` et `fetch --workspace [--portfolio]`. Vérifié
   par `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
-  `cargo clippy --workspace --all-targets -- -D warnings`. Il reste à faire le
-  menu workspace, la création interactive de répertoires, l'inventaire et la
-  suppression des commandes/formats historiques.
+  `cargo clippy --workspace --all-targets -- -D warnings`. Il reste à faire la
+  création interactive de répertoires et la suppression des commandes/formats
+  historiques.
 - [x] Synchroniser les règles de destination `workspace,path,uuid,regex` avec
   les CSV de configuration dans la même transaction du Store. Une règle cible
   soit un UUID, soit une regex sur le portefeuille, soit les deux en
@@ -109,8 +109,8 @@
   not implemented or claimed as interoperable yet.
 - [x] Do not load a `.env` file implicitly. Interactive use keeps Flex tokens
   in the local encrypted vault; automation receives variables explicitly from
-  its execution environment. Both interactive and direct downloads accept a
-  configurable `--root` archive directory.
+  its execution environment. Direct downloads accept a configurable `--root`
+  archive directory; interactive downloads always use resolved workspaces.
 - [x] Use English by default for CLI prompts, progress, validation feedback,
   and errors, including the messages propagated from configuration CSV, store,
   schema, and Flex HTTP validation. The binary integration test asserts the
@@ -128,9 +128,19 @@
   error `1018`, without retrying invalid credentials or invalid queries. The
   transient Flex V3 codes `1001`, `1004`–`1009`, `1019` and `1021` wait five
   seconds; `1018` preserves its 60-second backoff.
-- [x] Let the interactive menu select a period instead of only the last
-  complete calendar month. It offers the last complete month, a month, or an
-  inclusive custom period bounded to the Flex 365-day maximum.
+- [x] Build an in-memory, schema-validating monthly inventory from workspace
+  files. A valid file name contains exactly two separated `YYYYMMDD` dates in
+  one month; multi-month and invalid files are reported and excluded. The
+  interactive menu first lists the missing reports and their destination
+  workspaces for the last twelve closed months, then offers `GO`/`SKIP`/`QUIT`.
+  It downloads only missing reports and refreshes the inventory after each
+  successful distribution. Generated names
+  follow `flex.<query_id>.<QueryType>.<start>.<end>.csv`; no existing user
+  file is renamed. A downloaded CSV is schema-validated before it is written.
+  Direct downloads are restricted to a single calendar month. The binary test
+  covers independent inventories in two workspaces plus excluded multimonth
+  and malformed filenames. Several valid files for one monthly key remain
+  available but are reported, with their paths, as a non-blocking warning.
 - [x] Validate all nine supported Flex Query types against downloaded IBKR
   reports (`2026-11`). Empty `interest_accruals`, `lent` and `options_paid`
   reports are accepted with the expected warning.
