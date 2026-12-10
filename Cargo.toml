@@ -14,7 +14,7 @@ edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
-chrono = "0.4"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 csv = "1.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rpassword = "7"

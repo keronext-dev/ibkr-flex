@@ -2,11 +2,11 @@ use crate::{
     Result, collection_store, config::DEFAULT_ARCHIVE_ROOT, fetch::download_report,
     validate::validate_csv,
 };
-use chrono::{Datelike, NaiveDate, Utc};
 use ibkr_flex_core::{
     SynchronizationStrategy, export_collection_configurations, parse_collection_configurations,
     preview_synchronization,
 };
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use keronext_credentials_core::CredentialStore;
 use keronext_vault_core::EncryptedVault;
 use std::{
@@ -44,8 +44,8 @@ const USAGE: &str = "Usage: ibkr-flex-cli [interactive | fetch | validate | list
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DateRange {
-    start: NaiveDate,
-    end: NaiveDate,
+    start: Date,
+    end: Date,
     filename: String,
 }
 
@@ -517,7 +517,7 @@ fn archive_destination(
         root.push(configuration_id);
     }
     root.push(query_type);
-    root.push(date_range.end.format("%Y").to_string());
+    root.push(date_range.end.year().to_string());
     root.push(&date_range.filename);
     root
 }
@@ -621,20 +621,17 @@ fn date_range_from_bounds(start: &str, end: &str, max_days: i64) -> Result<DateR
     if end < start {
         return Err("The end date must be on or after the start date.".to_owned());
     }
-    let days = (end - start).num_days() + 1;
+    let days = i64::from(start.until(end).expect("valid date range").get_days());
+    let days = days + 1;
     if days > max_days {
         return Err(format!(
             "The requested period covers {days} days, beyond the {max_days}-day limit."
         ));
     }
     let filename = if start == end {
-        format!("{}.csv", start.format("%Y-%m-%d"))
+        format!("{start}.csv")
     } else {
-        format!(
-            "{}_to_{}.csv",
-            start.format("%Y-%m-%d"),
-            end.format("%Y-%m-%d")
-        )
+        format!("{}_to_{}.csv", start, end)
     };
     Ok(DateRange {
         start,
@@ -649,16 +646,18 @@ fn parse_date_spec(value: &str) -> Result<DateRange> {
             let year = value
                 .parse::<i32>()
                 .map_err(|_| "--date must be YYYY, YYYY-MM, or YYYY-MM-DD.".to_owned())?;
-            let start = NaiveDate::from_ymd_opt(year, 1, 1)
-                .ok_or("--date must be YYYY, YYYY-MM, or YYYY-MM-DD.")?;
+            let start = format!("{year}-01-01")
+                .parse::<Date>()
+                .map_err(|_| "--date must be YYYY, YYYY-MM, or YYYY-MM-DD.")?;
             Ok(DateRange {
                 start,
-                end: NaiveDate::from_ymd_opt(year, 12, 31).expect("valid date"),
+                end: start.last_of_year(),
                 filename: format!("{value}.csv"),
             })
         }
         7 => {
-            let start = NaiveDate::parse_from_str(&format!("{value}-01"), "%Y-%m-%d")
+            let start = format!("{value}-01")
+                .parse::<Date>()
                 .map_err(|_| "--date must be YYYY, YYYY-MM, or YYYY-MM-DD.".to_owned())?;
             Ok(DateRange {
                 end: last_day(start),
@@ -688,33 +687,32 @@ fn parse_max_days(value: &str) -> Result<i64> {
     Ok(days)
 }
 
-fn parse_day(value: &str, option_name: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+fn parse_day(value: &str, option_name: &str) -> Result<Date> {
+    value
+        .parse::<Date>()
         .map_err(|_| format!("{option_name} must be YYYY-MM-DD."))
 }
 
 fn last_complete_month() -> DateRange {
-    let today = Utc::now().date_naive();
-    let current = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("valid month");
-    let start = if current.month() == 1 {
-        NaiveDate::from_ymd_opt(current.year() - 1, 12, 1).expect("valid month")
-    } else {
-        NaiveDate::from_ymd_opt(current.year(), current.month() - 1, 1).expect("valid month")
-    };
+    let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
+    last_complete_month_for(today)
+}
+
+fn last_complete_month_for(today: Date) -> DateRange {
+    let start = today
+        .first_of_month()
+        .yesterday()
+        .expect("date before maximum")
+        .first_of_month();
     DateRange {
         end: last_day(start),
-        filename: format!("{}.csv", start.format("%Y-%m")),
+        filename: format!("{:04}-{:02}.csv", start.year(), start.month()),
         start,
     }
 }
 
-fn last_day(month: NaiveDate) -> NaiveDate {
-    let next = if month.month() == 12 {
-        NaiveDate::from_ymd_opt(month.year() + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(month.year(), month.month() + 1, 1)
-    };
-    next.expect("valid month").pred_opt().expect("valid day")
+fn last_day(month: Date) -> Date {
+    month.last_of_month()
 }
 
 #[cfg(test)]
@@ -726,12 +724,24 @@ mod tests {
     #[test]
     fn parses_month_and_day_date_specs() {
         let month = parse_date_spec("2026-08").expect("valid month");
-        assert_eq!(month.start, NaiveDate::from_ymd_opt(2026, 8, 1).unwrap());
-        assert_eq!(month.end, NaiveDate::from_ymd_opt(2026, 8, 31).unwrap());
+        assert_eq!(month.start, "2026-08-01".parse::<Date>().unwrap());
+        assert_eq!(month.end, "2026-08-31".parse::<Date>().unwrap());
 
         let day = parse_date_spec("2025-08-03").expect("valid day");
-        assert_eq!(day.start, NaiveDate::from_ymd_opt(2025, 8, 3).unwrap());
-        assert_eq!(day.end, NaiveDate::from_ymd_opt(2025, 8, 3).unwrap());
+        assert_eq!(day.start, "2025-08-03".parse::<Date>().unwrap());
+        assert_eq!(day.end, "2025-08-03".parse::<Date>().unwrap());
+    }
+
+    #[test]
+    fn finds_the_last_complete_month_across_a_year_boundary() {
+        assert_eq!(
+            last_complete_month_for("2026-01-15".parse::<Date>().unwrap()),
+            DateRange {
+                start: "2025-12-01".parse::<Date>().unwrap(),
+                end: "2025-12-31".parse::<Date>().unwrap(),
+                filename: "2025-12.csv".to_owned(),
+            }
+        );
     }
 
     #[test]
@@ -748,12 +758,20 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_inclusive_ibkr_limit_in_a_leap_year() {
+        let range = date_range_from_bounds("2024-01-01", "2024-12-30", IBKR_MAX_DAYS).unwrap();
+        assert_eq!(range.start.to_string(), "2024-01-01");
+        assert_eq!(range.end.to_string(), "2024-12-30");
+        assert!(date_range_from_bounds("2024-01-01", "2024-12-31", IBKR_MAX_DAYS).is_err());
+    }
+
+    #[test]
     fn accepts_a_custom_period_for_the_interactive_menu() {
         assert_eq!(
             date_range_from_bounds("2026-08-03", "2026-08-10", IBKR_MAX_DAYS).unwrap(),
             DateRange {
-                start: NaiveDate::from_ymd_opt(2026, 8, 3).unwrap(),
-                end: NaiveDate::from_ymd_opt(2026, 8, 10).unwrap(),
+                start: "2026-08-03".parse::<Date>().unwrap(),
+                end: "2026-08-10".parse::<Date>().unwrap(),
                 filename: "2026-08-03_to_2026-08-10.csv".to_owned(),
             }
         );
@@ -788,8 +806,8 @@ mod tests {
     fn configuration_fetches_are_archived_by_uuid_query_and_year() {
         let root = PathBuf::from("data");
         let date_range = DateRange {
-            start: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
-            end: NaiveDate::from_ymd_opt(2026, 11, 30).unwrap(),
+            start: "2026-11-01".parse::<Date>().unwrap(),
+            end: "2026-11-30".parse::<Date>().unwrap(),
             filename: "2026-11.csv".to_owned(),
         };
         let destination = archive_destination(root, Some("perso".to_owned()), "cash", &date_range);
