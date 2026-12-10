@@ -98,6 +98,53 @@ pub fn preview_synchronization(
     Ok(preview)
 }
 
+/// Rejects ambiguities across a batch of source CSV files before the caller
+/// prompts for secrets or mutates the store. A Flex Query ID identifies one
+/// query globally; an account/type pair must also have one definition.
+pub fn validate_unique_flex_queries(configurations: &[CollectionConfiguration]) -> Result<()> {
+    let mut identifiers = BTreeMap::<u64, (&str, &str, &str, &str)>::new();
+    let mut names = BTreeMap::<(&str, &str), (&str, u64, &str)>::new();
+    for configuration in configurations {
+        for (query_type, query_id) in &configuration.query_ids {
+            if let Some((account, kind, uuid, file)) = identifiers.insert(
+                *query_id,
+                (
+                    &configuration.account,
+                    query_type,
+                    &configuration.uuid,
+                    &configuration.source_filename,
+                ),
+            ) {
+                return Err(format!(
+                    "Duplicate Flex Query ID {query_id} in file {}: {}/{} ({}) conflicts with file {file}: {account}/{kind} ({uuid}).",
+                    configuration.source_filename,
+                    configuration.account,
+                    query_type,
+                    configuration.uuid
+                ));
+            }
+            if let Some((uuid, identifier, file)) = names.insert(
+                (&configuration.account, query_type),
+                (
+                    &configuration.uuid,
+                    *query_id,
+                    &configuration.source_filename,
+                ),
+            ) {
+                return Err(format!(
+                    "Duplicate Flex Query definition {}/{} in file {}: {} ({}) conflicts with file {file}: {uuid} ({identifier}).",
+                    configuration.account,
+                    query_type,
+                    configuration.source_filename,
+                    configuration.uuid,
+                    query_id
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn index_by_uuid(
     configurations: &[CollectionConfiguration],
 ) -> Result<BTreeMap<String, &CollectionConfiguration>> {
@@ -362,5 +409,32 @@ mod tests {
         assert_eq!(preview.unchanged.len(), 1);
         assert!(preview.modified_tokens.is_empty());
         assert!(preview.deletions.is_empty());
+    }
+
+    #[test]
+    fn rejects_duplicate_query_ids_and_account_query_definitions_across_files() {
+        let base = CollectionConfiguration {
+            uuid: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "one.csv".to_owned(),
+            account: "Demo".to_owned(),
+            account_type: "live".to_owned(),
+            flex_token: None,
+            query_ids: BTreeMap::from([("cash".to_owned(), 10)]),
+        };
+        let same_id = CollectionConfiguration {
+            uuid: "650e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "two.csv".to_owned(),
+            account: "Other".to_owned(),
+            query_ids: BTreeMap::from([("trades".to_owned(), 10)]),
+            ..base.clone()
+        };
+        assert!(validate_unique_flex_queries(&[base.clone(), same_id]).is_err());
+        let same_name = CollectionConfiguration {
+            uuid: "650e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "two.csv".to_owned(),
+            query_ids: BTreeMap::from([("cash".to_owned(), 11)]),
+            ..base.clone()
+        };
+        assert!(validate_unique_flex_queries(&[base, same_name]).is_err());
     }
 }

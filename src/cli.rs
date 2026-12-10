@@ -1,11 +1,11 @@
 use crate::{
     Result, collection_store, config::DEFAULT_ARCHIVE_ROOT, fetch::download_report,
-    validate::validate_csv,
+    validate::validate_csv, workspace_store,
 };
 use ibkr_flex_core::{
     SynchronizationStrategy, export_collection_configurations,
     export_collection_configurations_with_flex_tokens, parse_collection_configurations,
-    preview_synchronization,
+    parse_workspace_rules, preview_synchronization, validate_unique_flex_queries,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use keronext_credentials_core::CredentialStore;
@@ -21,6 +21,9 @@ use std::{
 const IBKR_MAX_DAYS: i64 = 365;
 const FETCH_OPTIONS: &[&str] = &[
     "--uuid",
+    "--workspace",
+    "--portfolio",
+    "--resolution",
     "--root",
     "--date",
     "--from",
@@ -40,6 +43,8 @@ const CONFIG_IMPORT_OPTIONS: &[&str] = &[
 ];
 const CONFIG_EXPORT_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_COMPLETE_TOKENS_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
+const CONFIG_WORKSPACE_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
+const CONFIG_SYNC_DIRECTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--confirm"];
 const DEFAULT_VAULT_FILE: &str = "ibkr-flex.secrets";
 
 const USAGE: &str = "Usage: ibkr-flex-cli [interactive | fetch | validate | list | config]";
@@ -105,26 +110,151 @@ fn configuration(args: &[String]) -> Result<()> {
     match args {
         [command, file, options @ ..] if command == "import" => config_import(file, options),
         [command, directory, options @ ..] if command == "import-directory" => {
-            config_import_directory(directory, options)
+            config_sync_directory(directory, options)
+        }
+        [command, directory, options @ ..] if command == "sync-directory" => {
+            config_sync_directory(directory, options)
         }
         [command, options @ ..] if command == "build" => config_build(options),
         [command, file, options @ ..] if command == "export" => config_export(file, options),
         [command, options @ ..] if command == "complete-tokens" => config_complete_tokens(options),
+        [command, action, name, path, options @ ..]
+            if command == "workspace" && action == "add" => config_workspace_add(name, path, options),
+        [command, action, file, options @ ..]
+            if command == "workspace" && action == "import" => config_workspace_import(file, options),
+        [command, action, strategy, options @ ..]
+            if command == "workspace" && action == "strategy" => {
+            config_workspace_strategy(strategy, options)
+        }
         _ => Err("Usage: ibkr-flex-cli config build --input DIRECTORY --output DIRECTORY | config import CONFIG.csv --vault-file FILE --passphrase-env VARIABLE [--strategy merge|replace --confirm APPLY] | config export CONFIG.csv --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
     }
 }
 
-fn config_import_directory(directory: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_IMPORT_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config import-directory.".to_owned());
+fn config_workspace_add(name: &str, path: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_WORKSPACE_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config workspace add.".to_owned());
+    }
+    let root = canonical_workspace_root(Path::new(path))?;
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    let mut workspaces = workspace_store::load_workspaces(&vault, &passphrase)?;
+    if workspaces
+        .iter()
+        .any(|workspace| workspace.name.eq_ignore_ascii_case(name) && workspace.name != name)
+    {
+        return Err("Workspace names must not differ only by case.".to_owned());
+    }
+    for workspace in &workspaces {
+        let other = canonical_workspace_root(&workspace.root)?;
+        if root == other || root.starts_with(&other) || other.starts_with(&root) {
+            return Err("Workspace roots must be distinct and must not be nested.".to_owned());
+        }
+    }
+    workspaces.push(workspace_store::Workspace {
+        name: name.to_owned(),
+        root,
+    });
+    workspace_store::import_new(&vault, &passphrase, &workspaces, &[])?;
+    println!("Workspace added.");
+    Ok(())
+}
+
+fn config_workspace_import(file: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_WORKSPACE_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config workspace import.".to_owned());
     }
     let vault = config_vault(options)?;
     let passphrase = vault_passphrase(options)?;
-    let existing = collection_store::load(&vault, &passphrase)?;
+    let rules =
+        parse_workspace_rules(&fs::read_to_string(file).map_err(|error| error.to_string())?)?;
+    let configurations = collection_store::load_metadata(&vault, &passphrase)?;
+    for rule in &rules {
+        if rule.uuid.as_ref().is_some_and(|uuid| {
+            !configurations
+                .iter()
+                .any(|configuration| &configuration.uuid == uuid)
+        }) {
+            return Err(format!(
+                "Unknown configuration UUID in workspace CSV: {}.",
+                rule.uuid.as_deref().unwrap_or_default()
+            ));
+        }
+    }
+    validate_workspace_rule_paths(&rules)?;
+    let (strategy, _) = workspace_store::load_rules(&vault, &passphrase)?;
+    workspace_store::replace_rules(&vault, &passphrase, strategy, &rules)?;
+    println!("Workspace rules imported atomically.");
+    Ok(())
+}
+
+fn config_workspace_strategy(value: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_WORKSPACE_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config workspace strategy.".to_owned());
+    }
+    let strategy = ibkr_flex_core::WorkspaceResolutionStrategy::parse(value)?;
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    let (_, rules) = workspace_store::load_rules(&vault, &passphrase)?;
+    workspace_store::replace_rules(&vault, &passphrase, strategy, &rules)?;
+    println!("Workspace resolution strategy updated.");
+    Ok(())
+}
+
+fn validate_workspace_rule_paths(rules: &[ibkr_flex_core::WorkspaceRule]) -> Result<()> {
+    let mut roots = Vec::new();
+    for rule in rules {
+        let root = workspace_store::resolve_path(&rule.path)?;
+        if roots.iter().any(|other: &PathBuf| {
+            root == *other || root.starts_with(other) || other.starts_with(&root)
+        }) {
+            return Err("Workspace paths must be distinct and must not be nested.".to_owned());
+        }
+        roots.push(root);
+    }
+    Ok(())
+}
+
+fn canonical_workspace_root(path: &Path) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Err(format!(
+            "Workspace path does not exist or is not a directory: {}.",
+            path.display()
+        ));
+    }
+    fs::canonicalize(path).map_err(|error| error.to_string())
+}
+
+fn config_sync_directory(directory: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_SYNC_DIRECTORY_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config sync-directory.".to_owned());
+    }
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    sync_directory(&vault, &passphrase, directory, option(options, "--confirm"))
+}
+
+/// Makes the store mirror the configuration CSV files currently present in a
+/// directory. It is deliberately separate from additive import because files
+/// removed from input cause corresponding store configurations to be removed.
+fn sync_directory(
+    vault: &EncryptedVault,
+    passphrase: &str,
+    directory: &str,
+    confirmation: Option<&str>,
+) -> Result<()> {
+    let existing = collection_store::load(vault, passphrase)?;
+    let mut entries = fs::read_dir(directory)
+        .map_err(|error| error.to_string())?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.file_name());
     let mut imported = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
-        let path = entry.map_err(|error| error.to_string())?.path();
+    for entry in entries {
+        let path = entry.path();
         if path.extension().and_then(|value| value.to_str()) != Some("csv") {
+            continue;
+        }
+        if path.file_name().and_then(|name| name.to_str()) == Some("workspace.csv") {
             continue;
         }
         let filename = path
@@ -132,40 +262,156 @@ fn config_import_directory(directory: &str, options: &[String]) -> Result<()> {
             .and_then(|value| value.to_str())
             .ok_or("Invalid configuration filename.")?
             .to_owned();
-        if existing
+        let mut configuration = parse_source_configuration(&path, filename.clone())?;
+        if let Some(current) = existing
             .iter()
-            .any(|configuration| configuration.source_filename == filename)
+            .find(|current| current.source_filename == filename)
         {
-            continue;
+            configuration.uuid = current.uuid.clone();
         }
-        imported.push(parse_source_configuration(&path, filename)?);
+        imported.push(configuration);
     }
-    imported.retain(|configuration| {
-        !existing
-            .iter()
-            .any(|current| current.uuid == configuration.uuid)
-    });
     if imported.is_empty() {
-        println!("No new configuration to import.");
+        return Err("No configuration CSV found; refusing to empty the store.".to_owned());
+    }
+    validate_unique_flex_queries(&imported)?;
+    let workspace_file = [
+        Path::new(directory).join("workspace.csv"),
+        Path::new(directory)
+            .parent()
+            .map(|parent| parent.join("workspace.csv"))
+            .unwrap_or_else(|| PathBuf::from("workspace.csv")),
+    ]
+    .into_iter()
+    .find(|path| path.is_file());
+    let workspace_rules = if let Some(path) = workspace_file {
+        let rules =
+            parse_workspace_rules(&fs::read_to_string(&path).map_err(|error| error.to_string())?)?;
+        for rule in &rules {
+            if rule.uuid.as_ref().is_some_and(|uuid| {
+                !imported
+                    .iter()
+                    .any(|configuration| &configuration.uuid == uuid)
+            }) {
+                return Err(format!(
+                    "Unknown configuration UUID in {}: {}.",
+                    path.display(),
+                    rule.uuid.as_deref().unwrap_or_default()
+                ));
+            }
+        }
+        validate_workspace_rule_paths(&rules)?;
+        Some((path, rules))
+    } else {
+        None
+    };
+    let (workspace_strategy, stored_workspace_rules) =
+        workspace_store::load_rules(vault, passphrase)?;
+    let workspace_changed = workspace_rules
+        .as_ref()
+        .is_some_and(|(_, rules)| *rules != stored_workspace_rules);
+    let additions = imported
+        .iter()
+        .filter(|configuration| {
+            !existing
+                .iter()
+                .any(|current| current.uuid == configuration.uuid)
+        })
+        .map(|configuration| configuration.source_filename.as_str())
+        .collect::<Vec<_>>();
+    let updates = imported
+        .iter()
+        .filter(|configuration| {
+            existing
+                .iter()
+                .find(|current| current.uuid == configuration.uuid)
+                .is_some_and(|current| {
+                    current.account != configuration.account
+                        || current.account_type != configuration.account_type
+                        || current.query_ids != configuration.query_ids
+                })
+        })
+        .map(|configuration| configuration.source_filename.as_str())
+        .collect::<Vec<_>>();
+    let removals = existing
+        .iter()
+        .filter(|current| {
+            !imported
+                .iter()
+                .any(|configuration| configuration.uuid == current.uuid)
+        })
+        .map(|configuration| configuration.source_filename.as_str())
+        .collect::<Vec<_>>();
+    println!("Synchronization preview for {directory}:");
+    println!("Portfolio / Flex Query configurations:");
+    print_sync_files("Add", &additions);
+    print_sync_files("Update", &updates);
+    print_sync_files("Remove", &removals);
+    if let Some((path, rules)) = &workspace_rules {
+        println!(
+            "Workspace rules: {} ({} rule(s) from {})",
+            if workspace_changed {
+                "update"
+            } else {
+                "unchanged"
+            },
+            rules.len(),
+            path.display()
+        );
+    }
+    if additions.is_empty() && updates.is_empty() && removals.is_empty() && !workspace_changed {
+        println!("Store is already synchronized; no changes were applied.");
         return Ok(());
     }
-    for configuration in &mut imported {
-        if configuration.flex_token.is_none() {
-            let token = secret_prompt(&format!(
-                "Flex token for {} (leave blank to skip)",
-                configuration.account
-            ))?;
-            configuration.flex_token = (!token.is_empty()).then_some(token);
-        }
+    let prompt = if additions.is_empty() && updates.is_empty() && removals.is_empty() {
+        "Apply the workspace-rule update?".to_owned()
+    } else if workspace_changed {
+        format!(
+            "Apply synchronization of {directory}: add {}, update {}, remove {} configuration(s), and update workspace rules?",
+            additions.len(),
+            updates.len(),
+            removals.len()
+        )
+    } else {
+        format!(
+            "Apply synchronization of {directory}: add {}, update {}, remove {} configuration(s)?",
+            additions.len(),
+            updates.len(),
+            removals.len()
+        )
+    };
+    let confirmed = match confirmation {
+        Some("APPLY") => true,
+        Some(_) => return Err("--confirm must be APPLY.".to_owned()),
+        None => confirm(&prompt, false)?,
+    };
+    if !confirmed {
+        return Err("Synchronization cancelled; no changes were applied.".to_owned());
     }
-    collection_store::apply(
-        &vault,
-        &passphrase,
+    let mut snapshot = vault
+        .snapshot(passphrase)
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    collection_store::apply_to_snapshot(
+        &mut snapshot,
         &imported,
-        SynchronizationStrategy::Merge,
+        SynchronizationStrategy::Replace,
     )?;
-    println!("Configurations imported atomically.");
+    if let Some((_, rules)) = workspace_rules {
+        workspace_store::replace_rules_in_snapshot(&mut snapshot, workspace_strategy, &rules)?;
+    }
+    vault
+        .replace_snapshot(snapshot, passphrase)
+        .map_err(|_| "The store could not be replaced atomically.".to_owned())?;
+    println!("Store synchronized atomically from {directory}.");
     Ok(())
+}
+
+fn print_sync_files(label: &str, files: &[&str]) {
+    if files.is_empty() {
+        println!("{label}: none");
+    } else {
+        println!("{label}: {}", files.join(", "));
+    }
 }
 
 fn parse_source_configuration(
@@ -452,6 +698,7 @@ fn config_import(file: &str, options: &[String]) -> Result<()> {
     for configuration in &mut imported {
         configuration.source_filename = source_filename.clone();
     }
+    validate_unique_flex_queries(&imported)?;
     imported.retain(|configuration| {
         !existing
             .iter()
@@ -582,7 +829,7 @@ async fn interactive(args: &[String]) -> Result<()> {
         passphrase
     };
     if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
-        println!("No configuration in the store; import configuration CSV files first.");
+        println!("No configuration in the store; synchronize configuration CSV files first.");
         interactive_import_directory(&vault, &passphrase)?;
         if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
             return Err("No configuration was imported.".to_owned());
@@ -594,10 +841,10 @@ async fn interactive(args: &[String]) -> Result<()> {
             "Choice",
             &[
                 "Download reports for the last complete calendar month".to_owned(),
-                "Import configurations from CSV files".to_owned(),
+                "Synchronize configuration CSV files with Store".to_owned(),
                 "Export configurations to CSV files".to_owned(),
                 "Complete missing Flex tokens".to_owned(),
-                "View portfolios and Flex Queries".to_owned(),
+                "View portfolios, Flex Queries and workspaces".to_owned(),
                 "Exit".to_owned(),
             ],
         )?;
@@ -612,7 +859,12 @@ async fn interactive(args: &[String]) -> Result<()> {
             1 => interactive_import_directory(&vault, &passphrase)?,
             2 => interactive_export(&vault, &passphrase)?,
             3 => complete_missing_tokens(&vault, &passphrase)?,
-            4 => print_configurations(&collection_store::load(&vault, &passphrase)?)?,
+            4 => {
+                let configurations = collection_store::load(&vault, &passphrase)?;
+                let (strategy, rules) = workspace_store::load_rules(&vault, &passphrase)?;
+                print_configurations(&configurations)?;
+                print_workspace_resolution(&configurations, strategy, &rules)?;
+            }
             5 => return Ok(()),
             _ => unreachable!("choice is validated"),
         }
@@ -626,44 +878,7 @@ fn interactive_import_directory(vault: &EncryptedVault, passphrase: &str) -> Res
     } else {
         &path
     };
-    let existing = collection_store::load(vault, passphrase)?;
-    let mut imported = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("csv") {
-            continue;
-        }
-        let filename = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or("Invalid configuration filename.")?
-            .to_owned();
-        if existing
-            .iter()
-            .any(|configuration| configuration.source_filename == filename)
-        {
-            continue;
-        }
-        imported.push(parse_source_configuration(&path, filename)?);
-    }
-    if imported.is_empty() {
-        return Err("No configuration CSV found.".to_owned());
-    }
-    for configuration in &mut imported {
-        if configuration.flex_token.is_none() {
-            let token = secret_prompt(&format!(
-                "Flex token for {} (leave blank to skip)",
-                configuration.account
-            ))?;
-            configuration.flex_token = (!token.is_empty()).then_some(token);
-        }
-    }
-    collection_store::apply(vault, passphrase, &imported, SynchronizationStrategy::Merge)?;
-    println!("Configurations imported atomically.");
-    // `output` is a read-only convenience view.  It is rebuilt only after the
-    // single Store transaction has succeeded, so it can never be mistaken for
-    // an input to a partially imported configuration.
-    interactive_export(vault, passphrase)
+    sync_directory(vault, passphrase, directory, None)
 }
 
 fn interactive_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
@@ -879,8 +1094,50 @@ fn vault_passphrase(args: &[String]) -> Result<String> {
 fn list(args: &[String]) -> Result<()> {
     match args {
         [resource, options @ ..] if resource == "flex" => list_flex(options),
+        [resource, options @ ..] if resource == "workspaces" => list_workspaces(options),
+        [resource, flag, workspace, options @ ..]
+            if resource == "portfolios" && flag == "--workspace" =>
+        {
+            list_workspace_portfolios(workspace, options)
+        }
         _ => Err("Usage: ibkr-flex-cli list flex".to_owned()),
     }
+}
+
+fn list_workspaces(args: &[String]) -> Result<()> {
+    if !positional_args(args, LIST_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for list workspaces.".to_owned());
+    }
+    let vault = config_vault(args)?;
+    let passphrase = vault_passphrase(args)?;
+    for workspace in workspace_store::load_workspaces(&vault, &passphrase)? {
+        println!("{}: {}", workspace.name, workspace.root.display());
+    }
+    Ok(())
+}
+
+fn list_workspace_portfolios(workspace: &str, args: &[String]) -> Result<()> {
+    if !positional_args(args, LIST_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for list portfolios.".to_owned());
+    }
+    let vault = config_vault(args)?;
+    let passphrase = vault_passphrase(args)?;
+    for portfolio in workspace_store::load_portfolios(&vault, &passphrase)?
+        .into_iter()
+        .filter(|portfolio| portfolio.workspace == workspace)
+    {
+        println!(
+            "{} ({}, Flex token: {})",
+            portfolio.portfolio,
+            portfolio.environment,
+            if portfolio.flex_token.is_some() {
+                "present"
+            } else {
+                "missing"
+            }
+        );
+    }
+    Ok(())
 }
 
 fn list_flex(args: &[String]) -> Result<()> {
@@ -893,7 +1150,55 @@ fn list_flex(args: &[String]) -> Result<()> {
     }
     let vault = config_vault(args)?;
     let passphrase = vault_passphrase(args)?;
-    print_configurations(&collection_store::load(&vault, &passphrase)?)
+    let configurations = collection_store::load(&vault, &passphrase)?;
+    let (strategy, rules) = workspace_store::load_rules(&vault, &passphrase)?;
+    print_configurations(&configurations)?;
+    print_workspace_resolution(&configurations, strategy, &rules)
+}
+
+fn print_workspace_resolution(
+    configurations: &[ibkr_flex_core::CollectionConfiguration],
+    strategy: ibkr_flex_core::WorkspaceResolutionStrategy,
+    rules: &[ibkr_flex_core::WorkspaceRule],
+) -> Result<()> {
+    println!("Workspace resolution strategy: {strategy:?}");
+    if rules.is_empty() {
+        println!("Workspace rules: none");
+        return Ok(());
+    }
+    println!("Workspace rules (CSV order):");
+    for rule in rules {
+        println!(
+            "- {}: {} | {} | {}",
+            rule.workspace,
+            rule.path,
+            rule.uuid.as_deref().unwrap_or("any UUID"),
+            rule.regex.as_deref().unwrap_or("any portfolio")
+        );
+    }
+    println!("Resolved destinations:");
+    for configuration in configurations {
+        let destinations = ibkr_flex_core::resolve_workspaces(
+            rules,
+            &configuration.uuid,
+            &configuration.account,
+            strategy,
+        )?;
+        if destinations.is_empty() {
+            println!("- {}: no workspace destination", configuration.account);
+        } else {
+            println!(
+                "- {}: {}",
+                configuration.account,
+                destinations
+                    .iter()
+                    .map(|rule| rule.workspace.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    Ok(())
 }
 
 fn print_configurations(configurations: &[ibkr_flex_core::CollectionConfiguration]) -> Result<()> {
@@ -924,6 +1229,9 @@ fn print_configurations(configurations: &[ibkr_flex_core::CollectionConfiguratio
 }
 
 async fn fetch(args: &[String]) -> Result<()> {
+    if option(args, "--workspace").is_some() {
+        return fetch_workspace(args).await;
+    }
     let query_type = args.first().ok_or("A Flex Query type is required.")?;
     if query_type.starts_with("--") {
         return Err("A Flex Query type is required.".to_owned());
@@ -949,20 +1257,133 @@ async fn fetch(args: &[String]) -> Result<()> {
         .unlock(&passphrase)
         .map_err(|_| "The store could not be unlocked.".to_owned())?;
     let token = flex_token(&credentials, &configuration)?;
-    let root = option(args, "--root")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_ARCHIVE_ROOT));
-
-    download_and_archive(
+    let (stored_strategy, rules) = workspace_store::load_rules(&vault, &passphrase)?;
+    let strategy = option(args, "--resolution")
+        .map(ibkr_flex_core::WorkspaceResolutionStrategy::parse)
+        .transpose()?
+        .unwrap_or(stored_strategy);
+    let destinations =
+        ibkr_flex_core::resolve_workspaces(&rules, uuid, &configuration.account, strategy)?;
+    if destinations.is_empty() {
+        return Err(format!(
+            "No workspace destination matches portfolio {}.",
+            configuration.account
+        ));
+    }
+    if option(args, "--root").is_some() {
+        return Err("--root is not accepted when workspace rules are configured.".to_owned());
+    }
+    download_and_distribute(
         query_type,
         query_id,
         token,
-        root,
-        Some(uuid.to_owned()),
+        destinations,
+        &configuration.account,
         &date_range,
     )
     .await
-    .map(|_| ())
+}
+
+async fn download_and_distribute(
+    query_type: &str,
+    query_id: String,
+    token: String,
+    destinations: Vec<&ibkr_flex_core::WorkspaceRule>,
+    portfolio: &str,
+    date_range: &DateRange,
+) -> Result<()> {
+    let pending = destinations
+        .into_iter()
+        .map(|rule| match workspace_store::resolve_path(&rule.path) {
+            Ok(root) => Ok((
+                rule.workspace.as_str(),
+                archive_destination(root, Some(portfolio.to_owned()), query_type, date_range),
+            )),
+            Err(error) => Err(format!("{}: {error}", rule.workspace)),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if pending.iter().all(|(_, destination)| destination.exists()) {
+        return Ok(());
+    }
+    let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
+    let mut failures = Vec::new();
+    for (workspace, destination) in pending {
+        if destination.exists() {
+            println!(
+                "Report already present in {workspace}: {}",
+                destination.display()
+            );
+            continue;
+        }
+        let result = fs::create_dir_all(destination.parent().expect("file has parent"))
+            .and_then(|_| fs::write(&destination, &csv));
+        match result {
+            Ok(()) => println!("Report saved in {workspace}: {}", destination.display()),
+            Err(error) => failures.push(format!("{workspace}: {error}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Partial workspace distribution failure: {}",
+            failures.join("; ")
+        ))
+    }
+}
+
+async fn fetch_workspace(args: &[String]) -> Result<()> {
+    if !positional_args(args, FETCH_OPTIONS)?.is_empty() {
+        return Err(
+            "Workspace fetch does not accept a query type; it downloads all configured queries."
+                .to_owned(),
+        );
+    }
+    let workspace_name = option(args, "--workspace").expect("checked above");
+    if option(args, "--root").is_some() || option(args, "--uuid").is_some() {
+        return Err("Workspace fetch uses the configured workspace path; --root and --uuid are not accepted.".to_owned());
+    }
+    let date_range = date_range(args)?;
+    let vault = config_vault(args)?;
+    let passphrase = vault_passphrase(args)?;
+    let workspace = workspace_store::load_workspaces(&vault, &passphrase)?
+        .into_iter()
+        .find(|workspace| workspace.name == workspace_name)
+        .ok_or_else(|| format!("Unknown workspace: {workspace_name}."))?;
+    let selected = option(args, "--portfolio");
+    let portfolios = workspace_store::load_portfolios(&vault, &passphrase)?
+        .into_iter()
+        .filter(|portfolio| portfolio.workspace == workspace_name)
+        .filter(|portfolio| selected.is_none_or(|name| portfolio.portfolio == name))
+        .collect::<Vec<_>>();
+    if portfolios.is_empty() {
+        return Err("No matching portfolio in the workspace.".to_owned());
+    }
+    let credentials = vault
+        .unlock(&passphrase)
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    let mut summary = DownloadSummary::default();
+    for portfolio in portfolios {
+        let token = workspace_flex_token(&credentials, &portfolio)?;
+        for (query_type, query_id) in &portfolio.query_ids {
+            let result = download_and_archive(
+                query_type,
+                query_id.to_string(),
+                token.clone(),
+                workspace.root.clone(),
+                Some(portfolio.portfolio.clone()),
+                &date_range,
+            )
+            .await;
+            summary.record(query_type, result);
+        }
+    }
+    summary.print();
+    if summary.failed.is_empty() {
+        Ok(())
+    } else {
+        Err("One or more reports could not be downloaded.".to_owned())
+    }
 }
 
 async fn download_and_archive(
@@ -1012,6 +1433,23 @@ fn flex_token<C: CredentialStore>(
     credentials
         .get(&token_reference)
         .map_err(|_| format!("Missing Flex token for {}.", configuration.account))
+        .map(keronext_credentials_core::SecretValue::expose)
+}
+
+fn workspace_flex_token<C: CredentialStore>(
+    credentials: &C,
+    configuration: &ibkr_flex_core::WorkspacePortfolioConfiguration,
+) -> Result<String> {
+    let reference =
+        workspace_store::token_reference(&configuration.workspace, &configuration.portfolio)?;
+    credentials
+        .get(&reference)
+        .map_err(|_| {
+            format!(
+                "Missing Flex token for {}/{}.",
+                configuration.workspace, configuration.portfolio
+            )
+        })
         .map(keronext_credentials_core::SecretValue::expose)
 }
 
@@ -1329,6 +1767,59 @@ mod tests {
             destination,
             PathBuf::from("data/perso/cash/2026/2026-11.csv")
         );
+    }
+
+    #[test]
+    fn synchronizing_directory_removes_a_deleted_source_from_the_store() {
+        let directory = std::env::temp_dir().join(format!(
+            "ibkr-flex-sync-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let vault_path = directory.join("vault.secrets");
+        let vault = EncryptedVault::with_kdf(
+            &vault_path,
+            keronext_vault_core::KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        vault.initialize("passphrase").unwrap();
+        let options = || {
+            vec![
+                "--vault-file".to_owned(),
+                vault_path.display().to_string(),
+                "--passphrase-env".to_owned(),
+                "TEST_SYNC_PASSPHRASE".to_owned(),
+                "--confirm".to_owned(),
+                "APPLY".to_owned(),
+            ]
+        };
+        unsafe { std::env::set_var("TEST_SYNC_PASSPHRASE", "passphrase") };
+        fs::write(
+            directory.join("a.csv"),
+            "account;account_type;flex_query;api_key\na;live;cash;1\n",
+        )
+        .unwrap();
+        config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
+        fs::remove_file(directory.join("a.csv")).unwrap();
+        fs::write(
+            directory.join("b.csv"),
+            "account;account_type;flex_query;api_key\nb;live;cash;2\n",
+        )
+        .unwrap();
+        config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
+        let configurations = collection_store::load(&vault, "passphrase").unwrap();
+        assert_eq!(configurations.len(), 1);
+        assert_eq!(configurations[0].source_filename, "b.csv");
+        unsafe { std::env::remove_var("TEST_SYNC_PASSPHRASE") };
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

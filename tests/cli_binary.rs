@@ -193,6 +193,7 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     let configuration = directory.join("configuration.csv");
     let vault = directory.join("vault.secrets");
     let archive_root = directory.join("downloads é space");
+    let workspace_csv = directory.join("workspace.csv");
     let header =
         "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token";
     let row = format!(
@@ -219,6 +220,31 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
         .expect("import configuration");
     assert!(imported.success());
 
+    fs::create_dir_all(&archive_root).expect("create workspace root");
+    fs::write(
+        &workspace_csv,
+        format!(
+            "workspace,path,uuid,regex\nlocal,{},550e8400-e29b-41d4-a716-446655440000,^Portefeuille démo$\n",
+            archive_root.to_str().expect("workspace path UTF-8")
+        ),
+    )
+    .expect("write workspace rules");
+    let workspace_imported = command()
+        .args([
+            "config",
+            "workspace",
+            "import",
+            workspace_csv.to_str().expect("workspace CSV path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .status()
+        .expect("import workspace rules");
+    assert!(workspace_imported.success());
+
     let service = MockFlexService::start(vec![
         "<FlexStatementResponse><Status>Success</Status><ReferenceCode>reference-1</ReferenceCode></FlexStatementResponse>".to_owned(),
         "ClientAccountID,TransactionID,Type\nU1234567,transaction-1,CASH\n".to_owned(),
@@ -235,8 +261,6 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
             vault.to_str().expect("vault path UTF-8"),
             "--passphrase-env",
             PASSPHRASE_ENV,
-            "--root",
-            archive_root.to_str().expect("archive path UTF-8"),
         ])
         .env(PASSPHRASE_ENV, PASSPHRASE)
         .env("IBKR_FLEX_BASE_URL", &service.base_url)
@@ -247,7 +271,7 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     assert!(!String::from_utf8_lossy(&downloaded.stderr).contains(FLEX_TOKEN));
 
     let destination = archive_root
-        .join("550e8400-e29b-41d4-a716-446655440000")
+        .join("Portefeuille démo")
         .join("cash")
         .join("2026")
         .join("2026-08.csv");
@@ -265,6 +289,208 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     assert!(requests[0].contains("td=20260831"));
     assert!(requests[1].contains("GET /GetStatement?"));
     assert!(requests[1].contains("q=reference-1"));
+
+    fs::remove_dir_all(&directory).expect("remove temporary directory");
+}
+
+#[test]
+fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
+    const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+    let directory = temporary_directory();
+    let input = directory.join("input");
+    let vault = directory.join("vault.secrets");
+    let uuid_root = directory.join("uuid-workspace");
+    let regex_root = directory.join("regex-workspace");
+    let both_root = directory.join("both-workspace");
+    fs::create_dir_all(&input).expect("create input directory");
+    for root in [&uuid_root, &regex_root, &both_root] {
+        fs::create_dir_all(root).expect("create workspace root");
+    }
+    fs::write(
+        input.join("perso.csv"),
+        format!("account;account_type;flex_query;api_key;uuid\nperso;live;cash;100000001;{UUID}\n"),
+    )
+    .expect("write configuration CSV");
+    let workspace_csv = directory.join("workspace.csv");
+    fs::write(
+        &workspace_csv,
+        format!(
+            "workspace,path,uuid,regex\nby-uuid,{},{},\nby-regex,{},,^perso$\nboth,{},{},^perso$\n",
+            uuid_root.display(),
+            UUID,
+            regex_root.display(),
+            both_root.display(),
+            UUID,
+        ),
+    )
+    .expect("write workspace CSV");
+
+    let synchronized = command()
+        .args([
+            "config",
+            "sync-directory",
+            input.to_str().expect("input path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+            "--confirm",
+            "APPLY",
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("synchronize configuration and rules");
+    assert!(synchronized.status.success());
+
+    let first_match = command()
+        .args([
+            "list",
+            "flex",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("list first-match destinations");
+    assert!(first_match.status.success());
+    let first_match_stdout = String::from_utf8(first_match.stdout).expect("list stdout UTF-8");
+    assert!(first_match_stdout.contains("- perso: by-uuid"));
+
+    let strategy = command()
+        .args([
+            "config",
+            "workspace",
+            "strategy",
+            "ALL_MATCH",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("set ALL_MATCH strategy");
+    assert!(strategy.status.success());
+
+    let all_match = command()
+        .args([
+            "list",
+            "flex",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("list all-match destinations");
+    assert!(all_match.status.success());
+    assert!(
+        String::from_utf8(all_match.stdout)
+            .expect("list stdout UTF-8")
+            .contains("- perso: by-uuid, by-regex, both")
+    );
+
+    let updated_root = directory.join("updated-workspace");
+    fs::create_dir_all(&updated_root).expect("create updated workspace root");
+    fs::write(
+        &workspace_csv,
+        format!(
+            "workspace,path,uuid,regex\nrenamed-and-moved,{},{},^perso$\n",
+            updated_root.display(),
+            UUID,
+        ),
+    )
+    .expect("write updated workspace CSV");
+    let updated = command()
+        .args([
+            "config",
+            "sync-directory",
+            input.to_str().expect("input path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+            "--confirm",
+            "APPLY",
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("synchronize updated workspace rules");
+    assert!(updated.status.success());
+
+    let updated_destinations = command()
+        .args([
+            "list",
+            "flex",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("list updated destinations");
+    assert!(updated_destinations.status.success());
+    let updated_stdout = String::from_utf8(updated_destinations.stdout).expect("list stdout UTF-8");
+    assert!(updated_stdout.contains("renamed-and-moved"));
+    assert!(updated_stdout.contains(&updated_root.display().to_string()));
+    assert!(updated_stdout.contains("- perso: renamed-and-moved"));
+    assert!(!updated_stdout.contains("by-uuid"));
+    assert!(!updated_stdout.contains("by-regex"));
+    assert!(!updated_stdout.contains("both"));
+
+    fs::write(
+        &workspace_csv,
+        format!(
+            "workspace,path,uuid,regex\ninvalid,{},650e8400-e29b-41d4-a716-446655440000,\n",
+            uuid_root.display()
+        ),
+    )
+    .expect("write invalid workspace CSV");
+    let rejected = command()
+        .args([
+            "config",
+            "sync-directory",
+            input.to_str().expect("input path UTF-8"),
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+            "--confirm",
+            "APPLY",
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("reject invalid workspace synchronization");
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(
+        String::from_utf8(rejected.stderr)
+            .expect("synchronization error UTF-8")
+            .contains("Unknown configuration UUID")
+    );
+
+    let still_persisted = command()
+        .args([
+            "list",
+            "flex",
+            "--vault-file",
+            vault.to_str().expect("vault path UTF-8"),
+            "--passphrase-env",
+            PASSPHRASE_ENV,
+        ])
+        .env(PASSPHRASE_ENV, PASSPHRASE)
+        .output()
+        .expect("list destinations after rejected sync");
+    assert!(still_persisted.status.success());
+    assert!(
+        String::from_utf8(still_persisted.stdout)
+            .expect("list stdout UTF-8")
+            .contains("- perso: renamed-and-moved")
+    );
 
     fs::remove_dir_all(&directory).expect("remove temporary directory");
 }

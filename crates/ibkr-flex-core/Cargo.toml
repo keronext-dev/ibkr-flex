@@ -8,3 +8,4 @@ description = "Portfolio profiles and local archive conventions for IBKR Flex"
 [dependencies]
 csv = "1.4"
 serde = { version = "1", features = ["derive"] }
+regex = "1"

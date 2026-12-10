@@ -36,6 +36,36 @@ include it in source code or logs, or share it in an issue or bug report.
 
 ## Flex Query configuration
 
+### Workspaces (alpha, nouveau format)
+
+Le coffre chiffré transitoire peut désormais contenir plusieurs workspaces
+indépendants. Aucun adaptateur KDBX n'est introduit par cette évolution.
+Le nouveau CSV ne réutilise pas le schéma historique et n'a pas de workspace
+par défaut : ses colonnes, dans cet ordre, sont
+`workspace;portfolio;environment;query_type;query_id;token`. Les séparateurs
+`,` sont aussi acceptés à l'import. `environment` vaut `live` ou `paper`.
+
+Le chemin local est une propriété de la machine et du coffre, jamais du CSV.
+Il doit être configuré explicitement avant l'import ; les racines ne peuvent
+être ni identiques ni imbriquées (après résolution des liens symboliques) :
+
+```sh
+ibkr-flex-cli config workspace add prod /archives/ibkr/prod \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli config workspace import conf/workspaces.csv \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list workspaces --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list portfolios --workspace prod --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli fetch --workspace prod --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+```
+
+L'import prépare et remplace le snapshot du coffre en une opération : en cas
+d'erreur, aucun portefeuille partiellement importé n'est persistant. Une
+configuration existante n'est jamais modifiée implicitement. Les rapports sont
+écrits dans `<racine-workspace>/<portfolio>/<query_type>/<YYYY>/`. Les tokens
+ne sont jamais affichés. Ce format alpha n'importe pas les anciens CSV : la
+migration explicite et le menu workspace restent à achever.
+
 Each source CSV under `conf/flex-queries/input/` uses the semicolon-separated
 columns `account;account_type;flex_query;api_key`; `api_key` is the numeric
 Flex Query ID retained for compatibility with the former TOML files. The
@@ -199,6 +229,50 @@ downloads/
 
 The archive belongs to you and can be backed up, moved, or processed
 independently from `ibkr-flex`.
+
+## FAQ — configuration CSV synchronization
+
+**Why does a removed input CSV still appear in `output/`?**
+
+The interactive configuration action and `config import-directory` both
+synchronize `input/` with the encrypted Store. `output/` remains an
+informational export of that Store, not an input source.
+
+**How do I make the Store match `input/`?**
+
+Use the interactive synchronization action, or run:
+
+```sh
+ibkr-flex-cli config sync-directory conf/flex-queries/input \
+  --vault-file ibkr-flex.secrets \
+  --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+```
+
+It first lists the source files to add, update, and remove, then asks for a
+confirmation. For automation, `--confirm APPLY` is that explicit confirmation.
+An empty input directory is refused, so it cannot accidentally erase the Store.
+
+The synchronization prepares a complete replacement snapshot. Additions,
+updates, and deletions are committed together, atomically; cancellation or an
+error leaves the Store unchanged. After a successful synchronization, export
+again to rebuild `output/` without the removed files.
+
+`workspace.csv` is synchronized in the same transaction when it is found in
+`input/workspace.csv` or beside that directory at
+`conf/flex-queries/workspace.csv`. Its rules are validated against the UUIDs
+of the configuration CSV batch before the Store is changed.
+
+Each rule keeps the columns `workspace,path,uuid,regex`. `uuid` and `regex`
+are individually optional, but one of them is required. A UUID-only rule
+selects that configuration; a regex-only rule selects matching portfolio
+names. When both are present, they are combined: the UUID and the portfolio
+name must both match. For example:
+
+```csv
+workspace;path;uuid;regex
+cto;$HOME/keronext/cto;550e8400-e29b-41d4-a716-446655440000;
+shared;$HOME/keronext/shared;;^perso$
+```
 
 ## Scope
 

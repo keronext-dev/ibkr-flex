@@ -2,12 +2,22 @@
 //! and the private Keronext client.
 
 mod collection_csv;
+mod workspace_csv;
+mod workspace_rules;
 
 pub use collection_csv::{
     COLLECTION_CONFIGURATION_COLUMNS, CollectionConfiguration, FLEX_QUERY_TYPES,
     SynchronizationPreview, SynchronizationStrategy, export_collection_configurations,
     export_collection_configurations_with_flex_tokens, parse_collection_configurations,
-    preview_synchronization,
+    preview_synchronization, validate_unique_flex_queries,
+};
+pub use workspace_csv::{
+    WORKSPACE_CONFIGURATION_COLUMNS, WorkspacePortfolioConfiguration,
+    export_workspace_configurations, parse_workspace_configurations,
+};
+pub use workspace_rules::{
+    WORKSPACE_RULE_COLUMNS, WorkspaceResolutionStrategy, WorkspaceRule, export_workspace_rules,
+    parse_workspace_rules, resolve_workspaces,
 };
 
 pub type Result<T> = std::result::Result<T, String>;
