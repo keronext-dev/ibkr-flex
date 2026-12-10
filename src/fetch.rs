@@ -1,5 +1,5 @@
 use crate::Result;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use std::{env, time::Duration};
 
 const PRODUCTION_BASE_URL: &str =
@@ -33,15 +33,15 @@ impl FlexWebService {
         &self,
         token: &str,
         query_id: &str,
-        date_start: NaiveDate,
-        date_end: NaiveDate,
+        date_start: Date,
+        date_end: Date,
     ) -> Result<String> {
         let client = reqwest::Client::builder()
             .user_agent("ibkr-flex-cli/0.1")
             .build()
             .map_err(|error| error.to_string())?;
-        let from = date_start.format("%Y%m%d").to_string();
-        let to = date_end.format("%Y%m%d").to_string();
+        let from = date_start.strftime("%Y%m%d").to_string();
+        let to = date_end.strftime("%Y%m%d").to_string();
         let reference = self
             .send_request_with_throttle_retry(&client, token, query_id, &from, &to)
             .await?;
@@ -120,8 +120,8 @@ impl FlexWebService {
 pub async fn download_report(
     token: &str,
     query_id: &str,
-    date_start: NaiveDate,
-    date_end: NaiveDate,
+    date_start: Date,
+    date_end: Date,
 ) -> Result<String> {
     let service = env::var(BASE_URL_ENV)
         .map(FlexWebService::new)

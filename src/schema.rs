@@ -1,5 +1,5 @@
 use crate::Result;
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 use serde::Deserialize;
 use std::{fs, path::Path};
 
@@ -15,7 +15,7 @@ pub struct Schema {
 pub fn schema_for_report(
     schema_dir: &Path,
     query_type: &str,
-    processing_date: NaiveDate,
+    processing_date: Date,
 ) -> Result<Schema> {
     let type_dir = schema_dir.join(query_type);
     let entries = fs::read_dir(&type_dir)
@@ -39,18 +39,18 @@ pub fn schema_for_report(
         1 => Ok(matches.pop().expect("one schema").1),
         0 => Err(format!(
             "No schema applies to processing date {} in {}.",
-            processing_date.format("%Y-%m-%d"),
+            processing_date,
             type_dir.display()
         )),
         _ => Err(format!(
             "Multiple schemas apply to processing date {} in {}: validity periods overlap.",
-            processing_date.format("%Y-%m-%d"),
+            processing_date,
             type_dir.display()
         )),
     }
 }
 
-pub fn report_end_from_filename(file: &Path) -> Result<NaiveDate> {
+pub fn report_end_from_filename(file: &Path) -> Result<Date> {
     if file.extension().and_then(|extension| extension.to_str()) != Some("csv") {
         return Err(
             "The CSV file must be named YYYY, YYYY-MM, YYYY-MM-DD, or <start>_to_<end>.csv."
@@ -74,11 +74,14 @@ pub fn report_end_from_filename(file: &Path) -> Result<NaiveDate> {
             let year = period
                 .parse::<i32>()
                 .map_err(|_| "The CSV file must contain a valid period.".to_owned())?;
-            NaiveDate::from_ymd_opt(year, 12, 31)
-                .ok_or("The CSV file must contain a valid period.".to_owned())
+            format!("{year}-01-01")
+                .parse::<Date>()
+                .map(|date| date.last_of_year())
+                .map_err(|_| "The CSV file must contain a valid period.".to_owned())
         }
         7 => {
-            let month = NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d")
+            let month = format!("{period}-01")
+                .parse::<Date>()
                 .map_err(|_| "The CSV file must contain a valid period.".to_owned())?;
             Ok(last_day(month))
         }
@@ -92,14 +95,17 @@ pub(crate) fn read_json<T: for<'a> Deserialize<'a>>(path: impl AsRef<Path>) -> R
         .map_err(|error| error.to_string())
 }
 
-fn schema_covers_processing_date(schema: &Schema, processing_date: NaiveDate) -> Result<bool> {
+fn schema_covers_processing_date(schema: &Schema, processing_date: Date) -> Result<bool> {
     if schema.version_number.trim().is_empty() {
         return Err("version_number must not be empty.".to_owned());
     }
-    let date_start = NaiveDate::parse_from_str(&schema.date_start, "%Y-%m-%d")
+    let date_start = schema
+        .date_start
+        .parse::<Date>()
         .map_err(|_| "date_start must use YYYY-MM-DD format.".to_owned())?;
     let date_end = if let Some(date_end) = &schema.date_end {
-        let date_end = NaiveDate::parse_from_str(date_end, "%Y-%m-%d")
+        let date_end = date_end
+            .parse::<Date>()
             .map_err(|_| "date_end must use YYYY-MM-DD format.".to_owned())?;
         if date_end < date_start {
             return Err("date_end must be on or after date_start.".to_owned());
@@ -111,18 +117,14 @@ fn schema_covers_processing_date(schema: &Schema, processing_date: NaiveDate) ->
     Ok(processing_date >= date_start && date_end.is_none_or(|date| processing_date <= date))
 }
 
-fn parse_day(value: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+fn parse_day(value: &str) -> Result<Date> {
+    value
+        .parse::<Date>()
         .map_err(|_| "The CSV file must contain a valid period.".to_owned())
 }
 
-fn last_day(month: NaiveDate) -> NaiveDate {
-    let next = if month.month() == 12 {
-        NaiveDate::from_ymd_opt(month.year() + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(month.year(), month.month() + 1, 1)
-    };
-    next.expect("valid month").pred_opt().expect("valid day")
+fn last_day(month: Date) -> Date {
+    month.last_of_month()
 }
 
 #[cfg(test)]
@@ -133,19 +135,31 @@ mod tests {
     fn gets_the_end_date_from_supported_filenames() {
         assert_eq!(
             report_end_from_filename(Path::new("2026.csv")).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()
+            "2026-12-31".parse::<Date>().unwrap()
         );
         assert_eq!(
             report_end_from_filename(Path::new("2026-08.csv")).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()
+            "2026-08-31".parse::<Date>().unwrap()
         );
         assert_eq!(
             report_end_from_filename(Path::new("2025-08-03.csv")).unwrap(),
-            NaiveDate::from_ymd_opt(2025, 8, 3).unwrap()
+            "2025-08-03".parse::<Date>().unwrap()
         );
         assert_eq!(
             report_end_from_filename(Path::new("2025-08-03_to_2025-08-10.csv")).unwrap(),
-            NaiveDate::from_ymd_opt(2025, 8, 10).unwrap()
+            "2025-08-10".parse::<Date>().unwrap()
+        );
+    }
+
+    #[test]
+    fn finds_the_last_day_of_leap_and_common_february() {
+        assert_eq!(
+            report_end_from_filename(Path::new("2024-02.csv")).unwrap(),
+            "2024-02-29".parse::<Date>().unwrap()
+        );
+        assert_eq!(
+            report_end_from_filename(Path::new("2025-02.csv")).unwrap(),
+            "2025-02-28".parse::<Date>().unwrap()
         );
     }
 }
