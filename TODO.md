@@ -115,6 +115,15 @@
   and errors, including the messages propagated from configuration CSV, store,
   schema, and Flex HTTP validation. The binary integration test asserts the
   `Error:` prefix and English Flex-token status.
+- [x] Allow an existing IBKR Flex token to be replaced from the interactive
+  menu: select an existing-token configuration, explicitly confirm the
+  replacement, then enter the new token through the hidden prompt. Empty input
+  or declined confirmation leaves the Store unchanged; no token is displayed.
+  Verified by `cargo test -p ibkr-flex-cli --lib` and
+  `cargo clippy -p ibkr-flex-cli --all-targets -- -D warnings`.
+- [ ] Improve the interactive UX after the alpha: menu navigation, readability,
+  first-use guidance, CSV-path configuration and consistency of confirmations
+  and errors. This must not delay the Keronext MVP.
 
 ## Download workflow
 
