@@ -17,6 +17,10 @@ cargo install --locked cargo-deny --version 0.22.3
 ./scripts/check-security-and-licenses.sh
 ```
 
+Les contrôles rapides au commit sont décrits dans
+[`DEVELOPMENT_HOOKS.md`](DEVELOPMENT_HOOKS.md). Ils sont locaux, ne remplacent
+pas la CI et ne doivent pas être contournés avec `--no-verify`.
+
 Après succès des contrôles et de la PR, intégrer exclusivement par *Squash and
 merge*, puis supprimer la branche distante. Ne pas pousser directement sur
 `main`, ne pas créer de tag de release depuis une PR.
