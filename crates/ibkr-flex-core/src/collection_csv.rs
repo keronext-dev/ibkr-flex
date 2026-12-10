@@ -16,8 +16,8 @@ pub const FLEX_QUERY_TYPES: [&str; 9] = [
 pub const COLLECTION_CONFIGURATION_COLUMNS: [&str; 8] = [
     "schema_version",
     "uuid",
-    "account",
-    "account_type",
+    "portfolio",
+    "portfolio_type",
     "flex_token",
     "flex_query",
     "api_key",
@@ -32,7 +32,7 @@ pub struct CollectionConfiguration {
     pub account: String,
     pub account_type: String,
     pub flex_token: Option<String>,
-    pub query_ids: BTreeMap<String, u64>,
+    pub query_ids: BTreeMap<String, Option<u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,23 +100,25 @@ pub fn preview_synchronization(
 
 /// Rejects ambiguities across a batch of source CSV files before the caller
 /// prompts for secrets or mutates the store. A Flex Query ID identifies one
-/// query globally; an account/type pair must also have one definition.
+/// query globally; a portfolio/type pair must also have one definition.
 pub fn validate_unique_flex_queries(configurations: &[CollectionConfiguration]) -> Result<()> {
     let mut identifiers = BTreeMap::<u64, (&str, &str, &str, &str)>::new();
     let mut names = BTreeMap::<(&str, &str), (&str, u64, &str)>::new();
     for configuration in configurations {
         for (query_type, query_id) in &configuration.query_ids {
-            if let Some((account, kind, uuid, file)) = identifiers.insert(
-                *query_id,
-                (
-                    &configuration.account,
-                    query_type,
-                    &configuration.uuid,
-                    &configuration.source_filename,
-                ),
-            ) {
+            if let Some(query_id) = query_id
+                && let Some((portfolio, kind, uuid, file)) = identifiers.insert(
+                    *query_id,
+                    (
+                        &configuration.account,
+                        query_type,
+                        &configuration.uuid,
+                        &configuration.source_filename,
+                    ),
+                )
+            {
                 return Err(format!(
-                    "Duplicate Flex Query ID {query_id} in file {}: {}/{} ({}) conflicts with file {file}: {account}/{kind} ({uuid}).",
+                    "Duplicate Flex Query ID {query_id} in file {}: {}/{} ({}) conflicts with file {file}: {portfolio}/{kind} ({uuid}).",
                     configuration.source_filename,
                     configuration.account,
                     query_type,
@@ -127,7 +129,7 @@ pub fn validate_unique_flex_queries(configurations: &[CollectionConfiguration]) 
                 (&configuration.account, query_type),
                 (
                     &configuration.uuid,
-                    *query_id,
+                    query_id.unwrap_or_default(),
                     &configuration.source_filename,
                 ),
             ) {
@@ -138,6 +140,8 @@ pub fn validate_unique_flex_queries(configurations: &[CollectionConfiguration]) 
                     configuration.source_filename,
                     configuration.uuid,
                     query_id
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "no ID".to_owned())
                 ));
             }
         }
@@ -179,8 +183,8 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
     let legacy_api_key_status = [
         "schema_version",
         "uuid",
-        "account",
-        "account_type",
+        "portfolio",
+        "portfolio_type",
         "flex_token",
         "flex_query",
         "api_key",
@@ -210,24 +214,25 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         if !is_uuid(&uuid) {
             return Err(format!("Row {}: invalid uuid.", row + 2));
         }
-        let account_type = value("account_type").to_owned();
-        if !matches!(account_type.as_str(), "live" | "paper") {
+        let portfolio_type = value("portfolio_type").to_owned();
+        if !matches!(portfolio_type.as_str(), "live" | "paper") {
             return Err(format!(
-                "Row {}: account_type must be live or paper.",
+                "Row {}: portfolio_type must be live or paper.",
                 row + 2
             ));
         }
-        if value("account").is_empty() {
-            return Err(format!("Row {}: account is required.", row + 2));
+        if value("portfolio").is_empty() {
+            return Err(format!("Row {}: portfolio is required.", row + 2));
         }
         let query = value("flex_query");
         if !FLEX_QUERY_TYPES.contains(&query) {
             return Err(format!("Row {}: unknown Flex Query: {query}.", row + 2));
         }
-        let query_id = value("api_key")
-            .parse::<u64>()
+        let query_id = (!value("api_key").is_empty())
+            .then(|| value("api_key").parse::<u64>())
+            .transpose()
             .map_err(|_| format!("Row {}: api_key must be a positive Flex Query ID.", row + 2))?;
-        if query_id == 0 {
+        if query_id == Some(0) {
             return Err(format!(
                 "Row {}: api_key must be a positive Flex Query ID.",
                 row + 2
@@ -249,13 +254,13 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
             .or_insert_with(|| CollectionConfiguration {
                 uuid,
                 source_filename: String::new(),
-                account: value("account").to_owned(),
-                account_type: account_type.clone(),
+                account: value("portfolio").to_owned(),
+                account_type: portfolio_type.clone(),
                 flex_token: token.clone(),
                 query_ids: BTreeMap::new(),
             });
-        if entry.account != value("account")
-            || entry.account_type != account_type
+        if entry.account != value("portfolio")
+            || entry.account_type != portfolio_type
             || entry.flex_token != token
         {
             return Err(format!(
@@ -306,7 +311,7 @@ pub fn export_collection_configurations_with_flex_tokens(
                     &configuration.account_type,
                     flex_token,
                     query,
-                    &id.to_string(),
+                    &id.map(|value| value.to_string()).unwrap_or_default(),
                     token_status,
                 ])
                 .map_err(|error| error.to_string())?;
@@ -331,9 +336,9 @@ fn is_uuid(value: &str) -> bool {
 mod tests {
     use super::*;
     const HEADER: &str =
-        "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token";
+        "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key,is_flex_token";
     const LEGACY_HEADER: &str =
-        "schema_version,uuid,account,account_type,flex_token,flex_query,api_key";
+        "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key";
     #[test]
     fn parses_a_configuration_with_an_optional_token() {
         let rows = format!(
@@ -344,7 +349,7 @@ mod tests {
             .pop()
             .unwrap();
         assert!(configuration.flex_token.is_none());
-        assert_eq!(configuration.query_ids["trades"], 20);
+        assert_eq!(configuration.query_ids["trades"], Some(20));
     }
     #[test]
     fn refuses_invalid_account_type_and_duplicate_uuid() {
@@ -366,7 +371,7 @@ mod tests {
             account: "Demo".to_owned(),
             account_type: "paper".to_owned(),
             flex_token: Some("never-export".to_owned()),
-            query_ids: BTreeMap::from([("cash".to_owned(), 10)]),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
         }])
         .unwrap();
         assert!(!csv.contains("never-export"));
@@ -381,7 +386,7 @@ mod tests {
                 account: "Demo".to_owned(),
                 account_type: "paper".to_owned(),
                 flex_token: Some("token-to-export".to_owned()),
-                query_ids: BTreeMap::from([("cash".to_owned(), 10)]),
+                query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
             }],
             true,
         )
@@ -397,7 +402,7 @@ mod tests {
             account: "One".to_owned(),
             account_type: "live".to_owned(),
             flex_token: Some("same".to_owned()),
-            query_ids: BTreeMap::from([("cash".to_owned(), 1)]),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(1))]),
         };
         let imported = CollectionConfiguration {
             flex_token: None,
@@ -419,20 +424,20 @@ mod tests {
             account: "Demo".to_owned(),
             account_type: "live".to_owned(),
             flex_token: None,
-            query_ids: BTreeMap::from([("cash".to_owned(), 10)]),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
         };
         let same_id = CollectionConfiguration {
             uuid: "650e8400-e29b-41d4-a716-446655440000".to_owned(),
             source_filename: "two.csv".to_owned(),
             account: "Other".to_owned(),
-            query_ids: BTreeMap::from([("trades".to_owned(), 10)]),
+            query_ids: BTreeMap::from([("trades".to_owned(), Some(10))]),
             ..base.clone()
         };
         assert!(validate_unique_flex_queries(&[base.clone(), same_id]).is_err());
         let same_name = CollectionConfiguration {
             uuid: "650e8400-e29b-41d4-a716-446655440000".to_owned(),
             source_filename: "two.csv".to_owned(),
-            query_ids: BTreeMap::from([("cash".to_owned(), 11)]),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(11))]),
             ..base.clone()
         };
         assert!(validate_unique_flex_queries(&[base, same_name]).is_err());

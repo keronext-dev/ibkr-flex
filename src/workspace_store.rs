@@ -28,10 +28,7 @@ pub fn load_rules(
     let settings: WorkspaceRuleSettings = toml::from_str(&value.expose())
         .map_err(|_| "Invalid workspace rules in store.".to_owned())?;
     for rule in &settings.rules {
-        if let Some(regex) = &rule.regex {
-            regex::Regex::new(regex)
-                .map_err(|_| "Invalid regex in stored workspace rule.".to_owned())?;
-        }
+        let _ = resolve_path(&rule.path)?;
     }
     Ok((settings.strategy, settings.rules))
 }
@@ -59,9 +56,6 @@ pub fn replace_rules_in_snapshot(
     rules: &[WorkspaceRule],
 ) -> crate::Result<()> {
     for rule in rules {
-        if let Some(regex) = &rule.regex {
-            regex::Regex::new(regex).map_err(|_| "Invalid workspace regex.".to_owned())?;
-        }
         let _ = resolve_path(&rule.path)?;
     }
     values.insert(
