@@ -6,7 +6,8 @@ mod collection_csv;
 pub use collection_csv::{
     COLLECTION_CONFIGURATION_COLUMNS, CollectionConfiguration, FLEX_QUERY_TYPES,
     SynchronizationPreview, SynchronizationStrategy, export_collection_configurations,
-    parse_collection_configurations, preview_synchronization,
+    export_collection_configurations_with_flex_tokens, parse_collection_configurations,
+    preview_synchronization,
 };
 
 pub type Result<T> = std::result::Result<T, String>;

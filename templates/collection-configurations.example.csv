@@ -1,2 +1,3 @@
-schema_version,uuid,ibkr_login,environment,ibkr_account_id,portfolio_name,flex_token,flex_query_cash_id,flex_query_dividends_accruals_id,flex_query_interest_accruals_id,flex_query_lent_id,flex_query_nav_base_id,flex_query_options_paid_id,flex_query_pnl_id,flex_query_st_of_funds_id,flex_query_trades_id
-1,550e8400-e29b-41d4-a716-446655440000,alice,production,U1234567,Portefeuille démo,<FLEX_TOKEN>,100000001,,,,,,,,100000009
+schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token
+1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,<FLEX_TOKEN>,cash,100000001,yes
+1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,<FLEX_TOKEN>,trades,100000009,yes

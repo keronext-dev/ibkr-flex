@@ -90,9 +90,10 @@ fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
     let configuration = directory.join("configuration é.csv");
     let vault = directory.join("vault é.secrets");
     let exported = directory.join("export é.csv");
-    let header = "schema_version,uuid,ibkr_login,environment,ibkr_account_id,portfolio_name,flex_token,flex_query_cash_id,flex_query_dividends_accruals_id,flex_query_interest_accruals_id,flex_query_lent_id,flex_query_nav_base_id,flex_query_options_paid_id,flex_query_pnl_id,flex_query_st_of_funds_id,flex_query_trades_id";
+    let header =
+        "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token";
     let row = format!(
-        "1,550e8400-e29b-41d4-a716-446655440000,alice,production,U1234567,Portefeuille démo,{FLEX_TOKEN},100000001,,,,,,,,100000009"
+        "1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,{FLEX_TOKEN},cash,100000001,yes"
     );
     fs::write(&configuration, format!("{header}\n{row}\n")).expect("write configuration");
 
@@ -192,9 +193,10 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     let configuration = directory.join("configuration.csv");
     let vault = directory.join("vault.secrets");
     let archive_root = directory.join("downloads é space");
-    let header = "schema_version,uuid,ibkr_login,environment,ibkr_account_id,portfolio_name,flex_token,flex_query_cash_id,flex_query_dividends_accruals_id,flex_query_interest_accruals_id,flex_query_lent_id,flex_query_nav_base_id,flex_query_options_paid_id,flex_query_pnl_id,flex_query_st_of_funds_id,flex_query_trades_id";
+    let header =
+        "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token";
     let row = format!(
-        "1,550e8400-e29b-41d4-a716-446655440000,alice,production,U1234567,Portefeuille démo,{FLEX_TOKEN},100000001,,,,,,,,100000009"
+        "1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,{FLEX_TOKEN},cash,100000001,yes"
     );
     fs::write(&configuration, format!("{header}\n{row}\n")).expect("write configuration");
 

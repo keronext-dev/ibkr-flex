@@ -110,6 +110,14 @@
 
 ## Configuration CSV et Store local
 
+- [x] Importer les CSV individuels de `conf/flex-queries/input/` dans une
+  unique transaction du Store, puis reconstruire sur confirmation la vue
+  informative `output/` avec le même nom de fichier ; `output/` n'est jamais
+  relu et le Store reste la source des UUID. Les Flex tokens ne sont exportés
+  qu'après confirmation explicite, tandis que
+  leur présence est visible via `is_flex_token=yes` et dans `view`. Vérifié par
+  `cargo test -p ibkr-flex-cli` et `cargo test -p ibkr-flex-core`, dont le
+  scénario `output` masqué → parsing → Store neuf.
 - [x] Import and export the Excel-compatible configuration CSV. Import is
   previewed and uses an explicit `merge` or `replace` strategy; export never
   contains Flex tokens. The Store applies the prepared snapshot atomically.

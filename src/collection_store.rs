@@ -112,15 +112,16 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ibkr_flex_core::SynchronizationStrategy;
+    use ibkr_flex_core::{
+        SynchronizationStrategy, export_collection_configurations, parse_collection_configurations,
+    };
     use std::collections::BTreeMap;
     fn config(uuid: &str, token: Option<&str>) -> CollectionConfiguration {
         CollectionConfiguration {
             uuid: uuid.to_owned(),
-            ibkr_login: "alice".to_owned(),
-            environment: "production".to_owned(),
-            ibkr_account_id: "U1".to_owned(),
-            portfolio_name: "Demo".to_owned(),
+            source_filename: "demo.csv".to_owned(),
+            account: "Demo".to_owned(),
+            account_type: "live".to_owned(),
             flex_token: token.map(str::to_owned),
             query_ids: BTreeMap::from([("cash".to_owned(), 1)]),
         }
@@ -173,6 +174,49 @@ mod tests {
             load_metadata(&vault, "passphrase").unwrap()[0].flex_token,
             None
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn imports_a_token_redacted_output_csv_into_a_new_store() {
+        let path = std::env::temp_dir().join(format!(
+            "ibkr-flex-output-import-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = std::fs::remove_file(&path);
+        let vault = EncryptedVault::with_kdf(
+            &path,
+            keronext_vault_core::KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let output = export_collection_configurations(&[config(
+            "550e8400-e29b-41d4-a716-446655440000",
+            Some("never-exported"),
+        )])
+        .unwrap();
+        assert!(!output.contains("never-exported"));
+        assert!(output.contains(",yes\n"));
+
+        let imported = parse_collection_configurations(&output).unwrap();
+        apply(
+            &vault,
+            "passphrase",
+            &imported,
+            SynchronizationStrategy::Merge,
+        )
+        .unwrap();
+
+        let restored = load(&vault, "passphrase").unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].uuid, "550e8400-e29b-41d4-a716-446655440000");
+        assert_eq!(restored[0].query_ids["cash"], 1);
+        assert!(restored[0].flex_token.is_none());
+
         let _ = std::fs::remove_file(path);
     }
 }

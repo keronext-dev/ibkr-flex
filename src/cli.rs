@@ -3,17 +3,19 @@ use crate::{
     validate::validate_csv,
 };
 use ibkr_flex_core::{
-    SynchronizationStrategy, export_collection_configurations, parse_collection_configurations,
+    SynchronizationStrategy, export_collection_configurations,
+    export_collection_configurations_with_flex_tokens, parse_collection_configurations,
     preview_synchronization,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use keronext_credentials_core::CredentialStore;
 use keronext_vault_core::EncryptedVault;
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const IBKR_MAX_DAYS: i64 = 365;
@@ -102,10 +104,334 @@ pub async fn run(args: Vec<String>) -> Result<()> {
 fn configuration(args: &[String]) -> Result<()> {
     match args {
         [command, file, options @ ..] if command == "import" => config_import(file, options),
+        [command, directory, options @ ..] if command == "import-directory" => {
+            config_import_directory(directory, options)
+        }
+        [command, options @ ..] if command == "build" => config_build(options),
         [command, file, options @ ..] if command == "export" => config_export(file, options),
         [command, options @ ..] if command == "complete-tokens" => config_complete_tokens(options),
-        _ => Err("Usage: ibkr-flex-cli config import CONFIG.csv --vault-file FILE --passphrase-env VARIABLE [--strategy merge|replace --confirm APPLY] | config export CONFIG.csv --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
+        _ => Err("Usage: ibkr-flex-cli config build --input DIRECTORY --output DIRECTORY | config import CONFIG.csv --vault-file FILE --passphrase-env VARIABLE [--strategy merge|replace --confirm APPLY] | config export CONFIG.csv --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
     }
+}
+
+fn config_import_directory(directory: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_IMPORT_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config import-directory.".to_owned());
+    }
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    let existing = collection_store::load(&vault, &passphrase)?;
+    let mut imported = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("csv") {
+            continue;
+        }
+        let filename = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or("Invalid configuration filename.")?
+            .to_owned();
+        if existing
+            .iter()
+            .any(|configuration| configuration.source_filename == filename)
+        {
+            continue;
+        }
+        imported.push(parse_source_configuration(&path, filename)?);
+    }
+    imported.retain(|configuration| {
+        !existing
+            .iter()
+            .any(|current| current.uuid == configuration.uuid)
+    });
+    if imported.is_empty() {
+        println!("No new configuration to import.");
+        return Ok(());
+    }
+    for configuration in &mut imported {
+        if configuration.flex_token.is_none() {
+            let token = secret_prompt(&format!(
+                "Flex token for {} (leave blank to skip)",
+                configuration.account
+            ))?;
+            configuration.flex_token = (!token.is_empty()).then_some(token);
+        }
+    }
+    collection_store::apply(
+        &vault,
+        &passphrase,
+        &imported,
+        SynchronizationStrategy::Merge,
+    )?;
+    println!("Configurations imported atomically.");
+    Ok(())
+}
+
+fn parse_source_configuration(
+    path: &Path,
+    source_filename: String,
+) -> Result<ibkr_flex_core::CollectionConfiguration> {
+    let content = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    if content.starts_with("schema_version,") {
+        let mut configurations = parse_collection_configurations(&content)?;
+        if configurations.len() != 1 {
+            return Err(format!(
+                "{}: expected one account configuration.",
+                path.display()
+            ));
+        }
+        let mut configuration = configurations.remove(0);
+        configuration.source_filename = source_filename;
+        return Ok(configuration);
+    }
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(b';')
+        .trim(csv::Trim::All)
+        .from_reader(content.as_bytes());
+    let headers = reader.headers().map_err(|error| error.to_string())?.clone();
+    let column = |name: &str| headers.iter().position(|value| value == name);
+    for required in ["account", "account_type", "flex_query", "api_key"] {
+        if column(required).is_none() {
+            return Err(format!("{}: missing {required} column.", path.display()));
+        }
+    }
+    let mut account = None;
+    let mut account_type = None;
+    let mut query_ids = BTreeMap::new();
+    let mut uuid = None;
+    let mut token = None;
+    for (row_index, row) in reader.records().enumerate() {
+        let row =
+            row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
+        let value = |name: &str| {
+            row.get(column(name).expect("required column"))
+                .unwrap_or("")
+                .trim()
+        };
+        let account_value = value("account");
+        let type_value = value("account_type");
+        let query = value("flex_query");
+        let id = value("api_key").parse::<u64>().map_err(|_| {
+            format!(
+                "{} row {}: api_key must be a positive Flex Query ID.",
+                path.display(),
+                row_index + 2
+            )
+        })?;
+        if account_value.is_empty()
+            || !matches!(type_value, "live" | "paper")
+            || !ibkr_flex_core::FLEX_QUERY_TYPES.contains(&query)
+            || id == 0
+        {
+            return Err(format!(
+                "{} row {}: invalid configuration.",
+                path.display(),
+                row_index + 2
+            ));
+        }
+        if account
+            .replace(account_value.to_owned())
+            .as_deref()
+            .is_some_and(|current| current != account_value)
+            || account_type
+                .replace(type_value.to_owned())
+                .as_deref()
+                .is_some_and(|current| current != type_value)
+            || query_ids.insert(query.to_owned(), id).is_some()
+        {
+            return Err(format!(
+                "{} row {}: inconsistent account or duplicate Flex Query.",
+                path.display(),
+                row_index + 2
+            ));
+        }
+        if let Some(position) = column("uuid") {
+            let value = row.get(position).unwrap_or("").trim();
+            if !value.is_empty() {
+                uuid = Some(value.to_owned());
+            }
+        }
+        if let Some(position) = column("flex_token") {
+            let value = row.get(position).unwrap_or("").trim();
+            if !value.is_empty() {
+                token = Some(value.to_owned());
+            }
+        }
+        if let Some(position) = column("is_flex_token") {
+            let value = row.get(position).unwrap_or("").trim();
+            if !value.is_empty() && !matches!(value, "yes" | "no") {
+                return Err(format!(
+                    "{} row {}: is_flex_token must be yes or no.",
+                    path.display(),
+                    row_index + 2
+                ));
+            }
+            if token.is_some() && value == "no" {
+                return Err(format!(
+                    "{} row {}: is_flex_token cannot be no when flex_token is supplied.",
+                    path.display(),
+                    row_index + 2
+                ));
+            }
+        }
+    }
+    Ok(ibkr_flex_core::CollectionConfiguration {
+        uuid: uuid.unwrap_or_else(new_uuid),
+        source_filename,
+        account: account.ok_or("Configuration CSV has no row.")?,
+        account_type: account_type.ok_or("Configuration CSV has no row.")?,
+        flex_token: token,
+        query_ids,
+    })
+}
+
+fn config_build(options: &[String]) -> Result<()> {
+    const BUILD_OPTIONS: &[&str] = &["--input", "--output", "--vault-file", "--passphrase-env"];
+    if !positional_args(options, BUILD_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config build.".to_owned());
+    }
+    let input = PathBuf::from(option(options, "--input").unwrap_or("conf/flex-queries/input"));
+    let output = PathBuf::from(option(options, "--output").unwrap_or("conf/flex-queries/output"));
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    let known: BTreeMap<_, _> = collection_store::load(&vault, &passphrase)?
+        .into_iter()
+        .filter(|configuration| !configuration.source_filename.is_empty())
+        .map(|configuration| (configuration.source_filename.clone(), configuration))
+        .collect();
+    fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+    for entry in fs::read_dir(&input).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("csv") {
+            continue;
+        }
+        let filename = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or("Invalid input filename.")?
+            .to_owned();
+        let content = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let delimiter = if content.lines().next().unwrap_or_default().contains(';') {
+            b';'
+        } else {
+            b','
+        };
+        let mut reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .trim(csv::Trim::All)
+            .from_reader(content.as_bytes());
+        let headers = reader.headers().map_err(|error| error.to_string())?.clone();
+        for required in ["account", "account_type", "flex_query", "api_key"] {
+            if !headers.iter().any(|value| value == required) {
+                return Err(format!("{}: missing {required} column.", path.display()));
+            }
+        }
+        let column = |name: &str| headers.iter().position(|value| value == name);
+        let index = |name: &str| column(name).expect("required column");
+        let mut account = None;
+        let mut account_type = None;
+        let mut query_ids = BTreeMap::new();
+        let mut supplied_uuid = None;
+        let mut token = None;
+        for (row_index, row) in reader.records().enumerate() {
+            let row =
+                row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
+            let account_value = row.get(index("account")).unwrap_or("").trim();
+            let type_value = row.get(index("account_type")).unwrap_or("").trim();
+            let query = row.get(index("flex_query")).unwrap_or("").trim();
+            let id = row
+                .get(index("api_key"))
+                .unwrap_or("")
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| {
+                    format!(
+                        "{} row {}: api_key must be a positive Flex Query ID.",
+                        path.display(),
+                        row_index + 2
+                    )
+                })?;
+            if account_value.is_empty()
+                || !matches!(type_value, "live" | "paper")
+                || !ibkr_flex_core::FLEX_QUERY_TYPES.contains(&query)
+                || id == 0
+            {
+                return Err(format!(
+                    "{} row {}: invalid account, account_type, Flex Query, or ID.",
+                    path.display(),
+                    row_index + 2
+                ));
+            }
+            if account
+                .replace(account_value.to_owned())
+                .as_deref()
+                .is_some_and(|value| value != account_value)
+                || account_type
+                    .replace(type_value.to_owned())
+                    .as_deref()
+                    .is_some_and(|value| value != type_value)
+                || query_ids.insert(query.to_owned(), id).is_some()
+            {
+                return Err(format!(
+                    "{} row {}: inconsistent account or duplicate Flex Query.",
+                    path.display(),
+                    row_index + 2
+                ));
+            }
+            if let Some(position) = column("uuid") {
+                let value = row.get(position).unwrap_or("").trim();
+                if !value.is_empty() {
+                    supplied_uuid = Some(value.to_owned());
+                }
+            }
+            if let Some(position) = column("flex_token") {
+                let value = row.get(position).unwrap_or("").trim();
+                if !value.is_empty() {
+                    token = Some(value.to_owned());
+                }
+            }
+        }
+        let configuration = known.get(&filename).cloned().unwrap_or_else(|| {
+            ibkr_flex_core::CollectionConfiguration {
+                uuid: supplied_uuid.unwrap_or_else(new_uuid),
+                source_filename: filename.clone(),
+                account: account.unwrap_or_default(),
+                account_type: account_type.unwrap_or_default(),
+                flex_token: token,
+                query_ids,
+            }
+        });
+        let output_file = output.join(&filename);
+        if output_file.exists()
+            && !confirm(&format!("Overwrite {}?", output_file.display()), false)?
+        {
+            continue;
+        }
+        fs::write(
+            &output_file,
+            export_collection_configurations(&[configuration])?,
+        )
+        .map_err(|error| error.to_string())?;
+        println!("Generated: {}", output_file.display());
+    }
+    Ok(())
+}
+
+fn new_uuid() -> String {
+    let value = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("current time")
+        .as_nanos()
+        ^ u128::from(std::process::id());
+    format!(
+        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+        value >> 96,
+        (value >> 80) & 0xffff,
+        (value >> 64) & 0x0fff,
+        (value >> 48) & 0x0fff,
+        value & 0xffffffffffff
+    )
 }
 
 fn config_import(file: &str, options: &[String]) -> Result<()> {
@@ -118,9 +444,28 @@ fn config_import(file: &str, options: &[String]) -> Result<()> {
         &fs::read_to_string(file).map_err(|error| error.to_string())?,
     )?;
     let existing = collection_store::load(&vault, &passphrase)?;
+    let source_filename = Path::new(file)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or("Invalid configuration filename.")?
+        .to_owned();
+    for configuration in &mut imported {
+        configuration.source_filename = source_filename.clone();
+    }
+    imported.retain(|configuration| {
+        !existing
+            .iter()
+            .any(|current| current.uuid == configuration.uuid)
+    });
+    if imported.is_empty() {
+        println!("No new configuration to import.");
+        return Ok(());
+    }
     let strategy = match option(options, "--strategy") {
         Some("merge") => SynchronizationStrategy::Merge,
-        Some("replace") => SynchronizationStrategy::Replace,
+        Some("replace") => {
+            return Err("Replacing existing store configurations is not supported.".to_owned());
+        }
         Some(_) => return Err("--strategy must be merge or replace.".to_owned()),
         None => match choose(
             "Strategy",
@@ -131,7 +476,7 @@ fn config_import(file: &str, options: &[String]) -> Result<()> {
             ],
         )? {
             0 => SynchronizationStrategy::Merge,
-            1 => SynchronizationStrategy::Replace,
+            1 => return Err("Replacing existing store configurations is not supported.".to_owned()),
             _ => return Ok(()),
         },
     };
@@ -145,12 +490,12 @@ fn config_import(file: &str, options: &[String]) -> Result<()> {
             if non_interactive {
                 return Err(format!(
                     "Missing Flex token for {}; complete the CSV or use interactive mode.",
-                    configuration.portfolio_name
+                    configuration.account
                 ));
             }
             let token = secret_prompt(&format!(
                 "Flex token for {} (leave blank to skip)",
-                configuration.portfolio_name
+                configuration.account
             ))?;
             configuration.flex_token = (!token.is_empty()).then_some(token);
         }
@@ -167,7 +512,7 @@ fn config_import(file: &str, options: &[String]) -> Result<()> {
     );
     let confirmed = match option(options, "--strategy") {
         Some(_) => option(options, "--confirm") == Some("APPLY"),
-        None => prompt("Apply these changes? (yes/no)")?.eq_ignore_ascii_case("yes"),
+        None => confirm("Apply these changes?", false)?,
     };
     if !confirmed {
         return Err("Import cancelled; no changes were applied.".to_owned());
@@ -204,21 +549,53 @@ async fn interactive(args: &[String]) -> Result<()> {
     }
     let vault_path = option(args, "--vault-file")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_VAULT_FILE));
+        .unwrap_or_else(|| {
+            let value =
+                prompt(&format!("Vault file (default {DEFAULT_VAULT_FILE})")).unwrap_or_default();
+            if value.is_empty() {
+                PathBuf::from(DEFAULT_VAULT_FILE)
+            } else {
+                PathBuf::from(value)
+            }
+        });
     let archive_root = option(args, "--root")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_ARCHIVE_ROOT));
     let vault = EncryptedVault::new(&vault_path);
-    if !vault_path.exists() {
-        return Err("No local store found. Import the CSV first with config import.".to_owned());
+    let passphrase = if vault_path.exists() {
+        existing_passphrase(&vault)?
+    } else {
+        if !confirm(
+            &format!("Create encrypted vault at {}?", vault_path.display()),
+            false,
+        )? {
+            return Err("Vault creation cancelled.".to_owned());
+        }
+        let passphrase = secret_prompt("New IBKR vault password (hidden)")?;
+        if passphrase != secret_prompt("Confirm IBKR vault password (hidden)")? {
+            return Err("Vault passwords do not match.".to_owned());
+        }
+        vault
+            .initialize(&passphrase)
+            .map_err(|_| "The vault could not be created.".to_owned())?;
+        println!("Encrypted vault created: {}", vault_path.display());
+        passphrase
+    };
+    if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
+        println!("No configuration in the store; import configuration CSV files first.");
+        interactive_import_directory(&vault, &passphrase)?;
+        if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
+            return Err("No configuration was imported.".to_owned());
+        }
     }
-    let passphrase = existing_passphrase(&vault)?;
     loop {
         println!("\nIBKR Flex — menu");
         let action = choose(
             "Choice",
             &[
                 "Download reports for the last complete calendar month".to_owned(),
+                "Import configurations from CSV files".to_owned(),
+                "Export configurations to CSV files".to_owned(),
                 "Complete missing Flex tokens".to_owned(),
                 "View portfolios and Flex Queries".to_owned(),
                 "Exit".to_owned(),
@@ -232,12 +609,98 @@ async fn interactive(args: &[String]) -> Result<()> {
                 let configurations = collection_store::load_metadata(&vault, &passphrase)?;
                 download_collection_reports(&credentials, &configurations, &archive_root).await?
             }
-            1 => complete_missing_tokens(&vault, &passphrase)?,
-            2 => print_configurations(&collection_store::load(&vault, &passphrase)?)?,
-            3 => return Ok(()),
+            1 => interactive_import_directory(&vault, &passphrase)?,
+            2 => interactive_export(&vault, &passphrase)?,
+            3 => complete_missing_tokens(&vault, &passphrase)?,
+            4 => print_configurations(&collection_store::load(&vault, &passphrase)?)?,
+            5 => return Ok(()),
             _ => unreachable!("choice is validated"),
         }
     }
+}
+
+fn interactive_import_directory(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("Configuration directory (default conf/flex-queries/input)")?;
+    let directory = if path.is_empty() {
+        "conf/flex-queries/input"
+    } else {
+        &path
+    };
+    let existing = collection_store::load(vault, passphrase)?;
+    let mut imported = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("csv") {
+            continue;
+        }
+        let filename = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or("Invalid configuration filename.")?
+            .to_owned();
+        if existing
+            .iter()
+            .any(|configuration| configuration.source_filename == filename)
+        {
+            continue;
+        }
+        imported.push(parse_source_configuration(&path, filename)?);
+    }
+    if imported.is_empty() {
+        return Err("No configuration CSV found.".to_owned());
+    }
+    for configuration in &mut imported {
+        if configuration.flex_token.is_none() {
+            let token = secret_prompt(&format!(
+                "Flex token for {} (leave blank to skip)",
+                configuration.account
+            ))?;
+            configuration.flex_token = (!token.is_empty()).then_some(token);
+        }
+    }
+    collection_store::apply(vault, passphrase, &imported, SynchronizationStrategy::Merge)?;
+    println!("Configurations imported atomically.");
+    // `output` is a read-only convenience view.  It is rebuilt only after the
+    // single Store transaction has succeeded, so it can never be mistaken for
+    // an input to a partially imported configuration.
+    interactive_export(vault, passphrase)
+}
+
+fn interactive_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("Output directory (default conf/flex-queries/output)")?;
+    let output = PathBuf::from(if path.is_empty() {
+        "conf/flex-queries/output"
+    } else {
+        &path
+    });
+    if output.exists() && confirm("Clear output directory before export?", false)? {
+        fs::remove_dir_all(&output).map_err(|error| error.to_string())?;
+    }
+    let include_flex_tokens = confirm("Export Flex tokens?", false)?;
+    fs::create_dir_all(&output).map_err(|error| error.to_string())?;
+    for configuration in collection_store::load(vault, passphrase)? {
+        let filename = if configuration.source_filename.is_empty() {
+            format!("{}.csv", configuration.uuid)
+        } else {
+            configuration.source_filename.clone()
+        };
+        let destination = output.join(filename);
+        if destination.exists()
+            && !confirm(&format!("Overwrite {}?", destination.display()), false)?
+        {
+            continue;
+        }
+        fs::write(
+            &destination,
+            export_collection_configurations_with_flex_tokens(
+                &[configuration],
+                include_flex_tokens,
+            )?,
+        )
+        .map_err(|error| error.to_string())?;
+        println!("Exported: {}", destination.display());
+    }
+    Ok(())
 }
 
 async fn download_collection_reports<C: CredentialStore>(
@@ -252,9 +715,7 @@ async fn download_collection_reports<C: CredentialStore>(
         "Portfolio",
         &configurations
             .iter()
-            .map(|configuration| {
-                format!("{} ({})", configuration.portfolio_name, configuration.uuid)
-            })
+            .map(|configuration| format!("{} ({})", configuration.account, configuration.uuid))
             .collect::<Vec<_>>(),
     )?;
     let configuration = &configurations[configuration_index];
@@ -304,13 +765,19 @@ async fn download_collection_reports<C: CredentialStore>(
 
 fn complete_missing_tokens(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
     let mut configurations = collection_store::load(vault, passphrase)?;
+    if configurations.is_empty() {
+        return Err(
+            "No configuration in the store. Import the configuration CSV before completing Flex tokens."
+                .to_owned(),
+        );
+    }
     for configuration in configurations
         .iter_mut()
         .filter(|configuration| configuration.flex_token.is_none())
     {
         let token = secret_prompt(&format!(
             "Flex token for {} (leave blank to skip)",
-            configuration.portfolio_name
+            configuration.account
         ))?;
         configuration.flex_token = (!token.is_empty()).then_some(token);
     }
@@ -364,6 +831,18 @@ fn prompt(label: &str) -> Result<String> {
         .read_line(&mut value)
         .map_err(|_| "Terminal input is unavailable.".to_owned())?;
     Ok(value.trim().to_owned())
+}
+
+/// Asks for a confirmation and makes the safe default visible in the prompt.
+/// An empty response accepts `default`; any other value must be `yes` or `no`.
+fn confirm(label: &str, default: bool) -> Result<bool> {
+    let choices = if default { "yes/no" } else { "no/yes" };
+    match prompt(&format!("{label} [{choices}]"))?.as_str() {
+        "" => Ok(default),
+        value if value.eq_ignore_ascii_case("yes") => Ok(true),
+        value if value.eq_ignore_ascii_case("no") => Ok(false),
+        _ => Err("Please answer yes or no.".to_owned()),
+    }
 }
 
 fn choose(label: &str, values: &[String]) -> Result<usize> {
@@ -422,9 +901,12 @@ fn print_configurations(configurations: &[ibkr_flex_core::CollectionConfiguratio
         return Err("No configuration in the store.".to_owned());
     }
     for configuration in configurations {
-        println!("Portfolio: {}", configuration.portfolio_name);
+        // Intentional user-requested CLI display after the caller has unlocked
+        // the local vault. This is stdout, not an application log; Flex tokens
+        // and report contents are never written here.
+        println!("Account: {}", configuration.account);
         println!("UUID: {}", configuration.uuid);
-        println!("IBKR account: {}", configuration.ibkr_account_id);
+        println!("Account type: {}", configuration.account_type);
         println!(
             "Flex token: {}",
             if configuration.flex_token.is_some() {
@@ -529,7 +1011,7 @@ fn flex_token<C: CredentialStore>(
     let token_reference = collection_store::token_reference(&configuration.uuid)?;
     credentials
         .get(&token_reference)
-        .map_err(|_| format!("Missing Flex token for {}.", configuration.portfolio_name))
+        .map_err(|_| format!("Missing Flex token for {}.", configuration.account))
         .map(keronext_credentials_core::SecretValue::expose)
 }
 
@@ -803,6 +1285,38 @@ mod tests {
     }
 
     #[test]
+    fn completing_tokens_without_configurations_does_not_rewrite_the_vault() {
+        let path = std::env::temp_dir().join(format!(
+            "ibkr-flex-empty-store-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = std::fs::remove_file(&path);
+        let vault = EncryptedVault::with_kdf(
+            &path,
+            keronext_vault_core::KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        collection_store::apply(&vault, "passphrase", &[], SynchronizationStrategy::Merge).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        assert_eq!(
+            complete_missing_tokens(&vault, "passphrase"),
+            Err(
+                "No configuration in the store. Import the configuration CSV before completing Flex tokens."
+                    .to_owned()
+            )
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn configuration_fetches_are_archived_by_uuid_query_and_year() {
         let root = PathBuf::from("data");
         let date_range = DateRange {
@@ -821,10 +1335,9 @@ mod tests {
     fn resolves_a_collection_token_through_an_injected_credential_store() {
         let configuration = ibkr_flex_core::CollectionConfiguration {
             uuid: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
-            ibkr_login: "alice".to_owned(),
-            environment: "production".to_owned(),
-            ibkr_account_id: "U1".to_owned(),
-            portfolio_name: "Demo".to_owned(),
+            source_filename: "demo.csv".to_owned(),
+            account: "Demo".to_owned(),
+            account_type: "live".to_owned(),
             flex_token: None,
             query_ids: BTreeMap::from([("cash".to_owned(), 42)]),
         };

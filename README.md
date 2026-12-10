@@ -9,15 +9,19 @@ consumed by other tools and data-processing pipelines.
 
 ## Setup
 
-Create a Flex Web Service token in the IBKR Client Portal, then import the
-Excel-compatible configuration CSV into the encrypted local Store:
+Create a Flex Web Service token in the IBKR Client Portal. Put source CSVs in
+`conf/flex-queries/input/`, then start the encrypted local Store:
 
 ```sh
-IBKR_FLEX_STORE_PASSPHRASE='…' cargo run -- config import templates/collection-configurations.example.csv --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --strategy merge --confirm APPLY
+cargo run -- interactive
 ```
 
-Start the binary without an argument to use the guided menu. It offers
-downloads, completion of missing tokens and a configuration listing.
+When the Store is empty, the guided menu imports the files from `input` before
+showing the download menu. It then offers to export an informational view to
+`conf/flex-queries/output/`. The export may be cleared only after explicit
+confirmation. It asks separately whether the Flex token may be included; the
+default is `no`. In both cases, `is_flex_token` records whether the Store
+contains a token, without revealing it. It is never an input to the workflow.
 No `.env` file, shell variable, or `vault:` reference needs to be entered by a
 normal user. The CLI does not load `.env` files: automation must provide its
 explicit environment variables through its execution environment.
@@ -32,16 +36,21 @@ include it in source code or logs, or share it in an issue or bug report.
 
 ## Flex Query configuration
 
-Collection configurations are imported from a single CSV file, designed for
-Excel. Use [`templates/collection-configurations.empty.csv`](templates/collection-configurations.empty.csv)
-as the empty template and [`templates/collection-configurations.example.csv`](templates/collection-configurations.example.csv)
-as a non-secret example. The `flex_token` column is optional on import and is
-excluded from CSV exports.
+Each source CSV under `conf/flex-queries/input/` uses the semicolon-separated
+columns `account;account_type;flex_query;api_key`; `api_key` is the numeric
+Flex Query ID retained for compatibility with the former TOML files. The
+optional `uuid`, `schema_version` and `flex_token` columns are accepted when a
+previous export is copied into `input`; `is_flex_token` is also accepted as an
+optional status column. UUIDs are read from the Store, which is
+the source of truth; existing Store entries are not overwritten. The export
+writes one normalized CSV for each source CSV, preserving its filename (for
+example `input/perso.csv` becomes `output/perso.csv`). Back up `conf/`: it is
+local and ignored by Git.
 
 Create the required Flex Queries in the IBKR Client Portal and record their
-numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains both the
-non-secret configuration and tokens, with each token stored separately from
-the exported configuration. A token is not tied to one report type such as
+numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains the generated
+configuration and tokens, with each token stored separately from the output.
+A token is not tied to one report type such as
 `cash` or `trades`: one token serves the Flex Queries that IBKR authorizes for
 that configuration.
 
