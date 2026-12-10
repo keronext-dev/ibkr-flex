@@ -71,6 +71,19 @@ pub fn apply(
     let mut snapshot = vault
         .snapshot(passphrase)
         .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    apply_to_snapshot(&mut snapshot, imported, strategy)?;
+    vault
+        .replace_snapshot(snapshot, passphrase)
+        .map_err(|_| "The store could not be replaced atomically.".to_owned())
+}
+
+/// Adds collection changes to an already prepared snapshot. This allows a
+/// caller to commit collection and workspace rules in one vault replacement.
+pub fn apply_to_snapshot(
+    snapshot: &mut std::collections::BTreeMap<String, SecretValue>,
+    imported: &[CollectionConfiguration],
+    strategy: SynchronizationStrategy,
+) -> crate::Result<()> {
     let mut preserved_tokens = std::collections::BTreeMap::new();
     if strategy == SynchronizationStrategy::Replace {
         for configuration in imported
@@ -104,9 +117,7 @@ pub fn apply(
             snapshot.insert(token_reference, token);
         }
     }
-    vault
-        .replace_snapshot(snapshot, passphrase)
-        .map_err(|_| "The store could not be replaced atomically.".to_owned())
+    Ok(())
 }
 
 #[cfg(test)]

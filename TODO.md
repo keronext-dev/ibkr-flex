@@ -20,6 +20,11 @@
   `rustls`, `rustls-webpki`, `webpki-roots`, `tokio`, `url` et `serde_json` ;
   `chrono` est signalé non maintenu. Aucune dépendance ni exception d'advisory
   n'a été modifiée dans cet incrément.
+- [x] Remplacer `dirs` par `home 0.5.11` pour la résolution portable de
+  `$HOME` : `dirs-sys` introduisait `option-ext` sous MPL-2.0, refusée par la
+  politique. `home` est MIT/Apache-2.0 ; aucun élargissement ni exception MPL
+  n'a été ajouté. Vérifié par `cargo deny --locked --all-features` sur les
+  cibles Linux, Windows et macOS.
 - [ ] Traiter les advisories RustSec par une mise à jour qualifiée des
   dépendances, notamment le correctif `rustls >= 0.23.46`, sans contourner le
   contrôle bloquant.
@@ -73,6 +78,28 @@
   déclarer cette couche automatisée sur Windows et macOS.
 
 ## Configuration locale
+
+- [x] Commencer le modèle alpha multi-workspace dans le coffre chiffré
+  transitoire : CSV explicite `workspace;portfolio;environment;query_type;query_id;token`,
+  clé logique `(workspace, portfolio)`, chemins locaux séparés du CSV, refus
+  des racines identiques/imbriquées lors de leur ajout, import atomique dans le
+  coffre sans écrasement implicite, commandes `config workspace add|import`,
+  `list workspaces|portfolios` et `fetch --workspace [--portfolio]`. Vérifié
+  par `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
+  `cargo clippy --workspace --all-targets -- -D warnings`. Il reste à faire le
+  menu workspace, la création interactive de répertoires, l'inventaire et la
+  suppression des commandes/formats historiques.
+- [x] Synchroniser les règles de destination `workspace,path,uuid,regex` avec
+  les CSV de configuration dans la même transaction du Store. Une règle cible
+  soit un UUID, soit une regex sur le portefeuille, soit les deux en
+  conjonction ; l'ordre est conservé pour `FIRST_MATCH` et `ALL_MATCH`. Les
+  regex sont validées avant persistance, les UUID éventuels sont contrôlés
+  contre le lot importé et les chemins logiques sont validés. Un test du
+  binaire couvre UUID seul, regex seule, combinaison, `ALL_MATCH`, la mise à
+  jour d'un nom et d'une destination de workspace, et le rejet atomique d'un
+  UUID inconnu. Vérifié par `cargo test --test cli_binary`,
+  `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
+  `cargo clippy --workspace --all-targets -- -D warnings`.
 
 - [x] Introduce a storage-agnostic `CredentialStore` contract. Collection
   download and direct `fetch` resolve their Flex token through that contract;

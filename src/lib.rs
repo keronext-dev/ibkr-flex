@@ -4,6 +4,7 @@ mod config;
 mod fetch;
 mod schema;
 mod validate;
+pub mod workspace_store;
 
 pub type Result<T> = std::result::Result<T, String>;
 
