@@ -134,7 +134,7 @@ mod tests {
             account: "Demo".to_owned(),
             account_type: "live".to_owned(),
             flex_token: token.map(str::to_owned),
-            query_ids: BTreeMap::from([("cash".to_owned(), 1)]),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(1))]),
         }
     }
     #[test]
@@ -225,7 +225,7 @@ mod tests {
         let restored = load(&vault, "passphrase").unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].uuid, "550e8400-e29b-41d4-a716-446655440000");
-        assert_eq!(restored[0].query_ids["cash"], 1);
+        assert_eq!(restored[0].query_ids["cash"], Some(1));
         assert!(restored[0].flex_token.is_none());
 
         let _ = std::fs::remove_file(path);

@@ -14,7 +14,7 @@ use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use keronext_credentials_core::CredentialStore;
 use keronext_vault_core::EncryptedVault;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -175,14 +175,13 @@ fn config_workspace_import(file: &str, options: &[String]) -> Result<()> {
         parse_workspace_rules(&fs::read_to_string(file).map_err(|error| error.to_string())?)?;
     let configurations = collection_store::load_metadata(&vault, &passphrase)?;
     for rule in &rules {
-        if rule.uuid.as_ref().is_some_and(|uuid| {
-            !configurations
-                .iter()
-                .any(|configuration| &configuration.uuid == uuid)
-        }) {
+        if !configurations
+            .iter()
+            .any(|configuration| configuration.source_filename == rule.portfolio_file)
+        {
             return Err(format!(
-                "Unknown configuration UUID in workspace CSV: {}.",
-                rule.uuid.as_deref().unwrap_or_default()
+                "Unknown portfolio_file in workspace CSV: {}.",
+                rule.portfolio_file
             ));
         }
     }
@@ -294,15 +293,14 @@ fn sync_directory(
         let rules =
             parse_workspace_rules(&fs::read_to_string(&path).map_err(|error| error.to_string())?)?;
         for rule in &rules {
-            if rule.uuid.as_ref().is_some_and(|uuid| {
-                !imported
-                    .iter()
-                    .any(|configuration| &configuration.uuid == uuid)
-            }) {
+            if !imported
+                .iter()
+                .any(|configuration| configuration.source_filename == rule.portfolio_file)
+            {
                 return Err(format!(
-                    "Unknown configuration UUID in {}: {}.",
+                    "Unknown portfolio_file in {}: {}.",
                     path.display(),
-                    rule.uuid.as_deref().unwrap_or_default()
+                    rule.portfolio_file
                 ));
             }
         }
@@ -443,7 +441,7 @@ fn parse_source_configuration(
         .from_reader(content.as_bytes());
     let headers = reader.headers().map_err(|error| error.to_string())?.clone();
     let column = |name: &str| headers.iter().position(|value| value == name);
-    for required in ["account", "account_type", "flex_query", "api_key"] {
+    for required in ["portfolio", "portfolio_type", "flex_query"] {
         if column(required).is_none() {
             return Err(format!("{}: missing {required} column.", path.display()));
         }
@@ -457,24 +455,28 @@ fn parse_source_configuration(
         let row =
             row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
         let value = |name: &str| {
-            row.get(column(name).expect("required column"))
+            column(name)
+                .and_then(|position| row.get(position))
                 .unwrap_or("")
                 .trim()
         };
-        let account_value = value("account");
-        let type_value = value("account_type");
+        let account_value = value("portfolio");
+        let type_value = value("portfolio_type");
         let query = value("flex_query");
-        let id = value("api_key").parse::<u64>().map_err(|_| {
-            format!(
-                "{} row {}: api_key must be a positive Flex Query ID.",
-                path.display(),
-                row_index + 2
-            )
-        })?;
+        let id = (!value("api_key").is_empty())
+            .then(|| value("api_key").parse::<u64>())
+            .transpose()
+            .map_err(|_| {
+                format!(
+                    "{} row {}: api_key must be a positive Flex Query ID.",
+                    path.display(),
+                    row_index + 2
+                )
+            })?;
         if account_value.is_empty()
             || !matches!(type_value, "live" | "paper")
             || !ibkr_flex_core::FLEX_QUERY_TYPES.contains(&query)
-            || id == 0
+            || id == Some(0)
         {
             return Err(format!(
                 "{} row {}: invalid configuration.",
@@ -574,7 +576,7 @@ fn config_build(options: &[String]) -> Result<()> {
             .trim(csv::Trim::All)
             .from_reader(content.as_bytes());
         let headers = reader.headers().map_err(|error| error.to_string())?.clone();
-        for required in ["account", "account_type", "flex_query", "api_key"] {
+        for required in ["portfolio", "portfolio_type", "flex_query"] {
             if !headers.iter().any(|value| value == required) {
                 return Err(format!("{}: missing {required} column.", path.display()));
             }
@@ -589,14 +591,15 @@ fn config_build(options: &[String]) -> Result<()> {
         for (row_index, row) in reader.records().enumerate() {
             let row =
                 row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
-            let account_value = row.get(index("account")).unwrap_or("").trim();
-            let type_value = row.get(index("account_type")).unwrap_or("").trim();
+            let account_value = row.get(index("portfolio")).unwrap_or("").trim();
+            let type_value = row.get(index("portfolio_type")).unwrap_or("").trim();
             let query = row.get(index("flex_query")).unwrap_or("").trim();
-            let id = row
-                .get(index("api_key"))
-                .unwrap_or("")
-                .trim()
-                .parse::<u64>()
+            let id = column("api_key")
+                .and_then(|position| row.get(position))
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::parse::<u64>)
+                .transpose()
                 .map_err(|_| {
                     format!(
                         "{} row {}: api_key must be a positive Flex Query ID.",
@@ -607,7 +610,7 @@ fn config_build(options: &[String]) -> Result<()> {
             if account_value.is_empty()
                 || !matches!(type_value, "live" | "paper")
                 || !ibkr_flex_core::FLEX_QUERY_TYPES.contains(&query)
-                || id == 0
+                || id == Some(0)
             {
                 return Err(format!(
                     "{} row {}: invalid account, account_type, Flex Query, or ID.",
@@ -848,6 +851,7 @@ async fn interactive(args: &[String]) -> Result<()> {
                 "Export configurations to CSV files".to_owned(),
                 "Complete missing Flex tokens".to_owned(),
                 "View portfolios, Flex Queries and workspaces".to_owned(),
+                "Validate a CSV against a Flex Query schema".to_owned(),
                 "Exit".to_owned(),
             ],
         )?;
@@ -870,9 +874,38 @@ async fn interactive(args: &[String]) -> Result<()> {
                 print_configurations(&configurations)?;
                 print_workspace_resolution(&configurations, strategy, &rules)?;
             }
-            5 => return Ok(()),
+            5 => interactive_validate(),
+            6 => return Ok(()),
             _ => unreachable!("choice is validated"),
         }
+    }
+}
+
+fn interactive_validate() {
+    let file = match prompt("CSV file path") {
+        Ok(value) if !value.is_empty() => value,
+        Ok(_) => {
+            eprintln!("Validation skipped: a CSV file path is required.");
+            return;
+        }
+        Err(error) => {
+            eprintln!("Validation skipped: {error}");
+            return;
+        }
+    };
+    let query_type = match prompt("Flex Query type (for example cash or trades)") {
+        Ok(value) if !value.is_empty() => value,
+        Ok(_) => {
+            eprintln!("Validation skipped: a Flex Query type is required.");
+            return;
+        }
+        Err(error) => {
+            eprintln!("Validation skipped: {error}");
+            return;
+        }
+    };
+    if let Err(error) = validate(&[file, "--type".to_owned(), query_type]) {
+        eprintln!("Validation failed: {error}");
     }
 }
 
@@ -932,43 +965,57 @@ async fn download_missing_months_interactive<C: CredentialStore>(
     if rules.is_empty() {
         return Err("No workspace rule is configured.".to_owned());
     }
+    let available_query_types = configurations
+        .iter()
+        .flat_map(|configuration| configuration.query_ids.keys().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut query_type_choices = vec!["ALL configured Flex Query types".to_owned()];
+    query_type_choices.extend(available_query_types.clone());
+    let selected_query_type = choose("Flex Query type to download", &query_type_choices)?
+        .checked_sub(1)
+        .map(|index| available_query_types[index].clone());
+    println!(
+        "Downloading: {}",
+        selected_query_type
+            .as_deref()
+            .unwrap_or("all configured Flex Query types")
+    );
     let mut inventory = workspace_inventory(configurations, strategy, rules)?;
     let mut request_sent = false;
     'portfolios: for configuration in configurations {
-        let destinations = ibkr_flex_core::resolve_workspaces(
-            rules,
-            &configuration.uuid,
-            &configuration.account,
-            strategy,
-        )?;
-        let workspace_names = destinations
-            .iter()
-            .map(|rule| rule.workspace.as_str())
-            .collect::<Vec<_>>();
+        let query_types = configured_query_types(configuration, selected_query_type.as_deref());
+        if query_types.is_empty() {
+            continue;
+        }
+        let destinations =
+            ibkr_flex_core::resolve_workspaces(rules, &configuration.source_filename, strategy)?;
         println!(
-            "Portfolio: {}\nFlex Queries: {}\nWorkspaces: {}",
+            "Portfolio: {}\nFlex Queries: {}\nWorkspaces:",
             configuration.account,
-            configuration
-                .query_ids
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", "),
-            if workspace_names.is_empty() {
-                "<none>".to_owned()
-            } else {
-                workspace_names.join(", ")
-            }
+            query_types.join(", ")
         );
         if destinations.is_empty() {
+            println!("- <none>");
             eprintln!(
                 "No workspace is resolved for {}; this portfolio will not be downloaded.",
                 configuration.account
             );
             continue;
         }
+        for rule in &destinations {
+            let report_directory = workspace_store::resolve_path(&rule.path)?
+                .join(&configuration.account)
+                .join("flex");
+            println!(
+                "- {}\n  Flex reports counted in: {}",
+                rule.workspace,
+                report_directory.display()
+            );
+        }
         let mut preview_period = last_complete_month();
-        let expected_reports = 12 * configuration.query_ids.len() * destinations.len();
+        let expected_reports = 12 * query_types.len() * destinations.len();
         let mut missing_report_destinations = 0usize;
         let mut missing_by_query_and_workspace = BTreeMap::<(String, String), Vec<String>>::new();
         for _ in 0..12 {
@@ -977,7 +1024,7 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                 preview_period.start.year(),
                 preview_period.start.month()
             );
-            for query_type in configuration.query_ids.keys() {
+            for query_type in &query_types {
                 let missing_workspaces = destinations
                     .iter()
                     .filter(|rule| {
@@ -1027,8 +1074,11 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                     .get(query_type)
                     .expect("inventory query type comes from configuration");
                 println!(
-                    "- {} (Flex Query {query_id}) / {workspace}: {} month(s): {}",
+                    "- {} (Flex Query {}) / {workspace}: {} month(s): {}",
                     format_query_type(query_type),
+                    query_id
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "not configured".to_owned()),
                     months.len(),
                     months.join(", ")
                 );
@@ -1055,7 +1105,18 @@ async fn download_missing_months_interactive<C: CredentialStore>(
         let mut period = last_complete_month();
         for _ in 0..12 {
             let month = format!("{:04}{:02}", period.start.year(), period.start.month());
-            for (query_type, query_id) in &configuration.query_ids {
+            for (query_type, query_id) in configuration
+                .query_ids
+                .iter()
+                .filter(|(query_type, _)| query_types.contains(query_type))
+            {
+                let Some(query_id) = query_id else {
+                    eprintln!(
+                        "WARNING {} has no Flex Query ID; {query_type} cannot be downloaded.",
+                        configuration.account
+                    );
+                    continue;
+                };
                 if destinations.iter().all(|rule| {
                     inventory.available.contains(&crate::inventory::MonthlyKey {
                         workspace: rule.workspace.clone(),
@@ -1124,6 +1185,18 @@ async fn download_missing_months_interactive<C: CredentialStore>(
         eprintln!("WARNING {warning}");
     }
     Ok(())
+}
+
+fn configured_query_types(
+    configuration: &ibkr_flex_core::CollectionConfiguration,
+    selected_query_type: Option<&str>,
+) -> Vec<String> {
+    configuration
+        .query_ids
+        .keys()
+        .filter(|query_type| selected_query_type.is_none_or(|selected| selected == *query_type))
+        .cloned()
+        .collect()
 }
 
 fn complete_missing_tokens(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
@@ -1300,21 +1373,14 @@ fn print_workspace_resolution(
     println!("Workspace rules (CSV order):");
     for rule in rules {
         println!(
-            "- {}: {} | {} | {}",
-            rule.workspace,
-            rule.path,
-            rule.uuid.as_deref().unwrap_or("any UUID"),
-            rule.regex.as_deref().unwrap_or("any portfolio")
+            "- {}: {} | {}",
+            rule.workspace, rule.path, rule.portfolio_file
         );
     }
     println!("Resolved destinations:");
     for configuration in configurations {
-        let destinations = ibkr_flex_core::resolve_workspaces(
-            rules,
-            &configuration.uuid,
-            &configuration.account,
-            strategy,
-        )?;
+        let destinations =
+            ibkr_flex_core::resolve_workspaces(rules, &configuration.source_filename, strategy)?;
         if destinations.is_empty() {
             println!("- {}: no workspace destination", configuration.account);
         } else {
@@ -1353,7 +1419,12 @@ fn print_configurations(configurations: &[ibkr_flex_core::CollectionConfiguratio
         );
         println!("Available Flex Queries:");
         for (query_type, query_id) in &configuration.query_ids {
-            println!("- {query_type}: {query_id}");
+            println!(
+                "- {query_type}: {}",
+                query_id
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "not configured".to_owned())
+            );
         }
     }
     Ok(())
@@ -1383,6 +1454,8 @@ async fn fetch(args: &[String]) -> Result<()> {
         .query_ids
         .get(query_type)
         .ok_or_else(|| format!("Unknown Flex Query for {uuid}: {query_type}"))?
+        .as_ref()
+        .ok_or_else(|| format!("No Flex Query ID is configured for {uuid}: {query_type}."))?
         .to_string();
     let credentials = vault
         .unlock(&passphrase)
@@ -1394,7 +1467,7 @@ async fn fetch(args: &[String]) -> Result<()> {
         .transpose()?
         .unwrap_or(stored_strategy);
     let destinations =
-        ibkr_flex_core::resolve_workspaces(&rules, uuid, &configuration.account, strategy)?;
+        ibkr_flex_core::resolve_workspaces(&rules, &configuration.source_filename, strategy)?;
     if destinations.is_empty() {
         return Err(format!(
             "No workspace destination matches portfolio {}.",
@@ -1443,7 +1516,18 @@ async fn download_and_distribute(
         return Ok(());
     }
     let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
-    validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type)?;
+    if let Err(error) = validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
+        let saved = pending
+            .iter()
+            .map(|(workspace, destination)| {
+                format!(
+                    "{workspace}: {}",
+                    save_rejected_csv_in_workspace(destination, &csv, &error)
+                )
+            })
+            .collect::<Vec<_>>();
+        return Err(saved.join("; "));
+    }
     let mut failures = Vec::new();
     for (workspace, destination) in pending {
         if destination.exists() {
@@ -1532,8 +1616,13 @@ async fn download_and_archive(
     configuration_path: Option<String>,
     date_range: &DateRange,
 ) -> Result<bool> {
-    let destination =
-        archive_destination(root, configuration_path, query_type, &query_id, date_range);
+    let destination = archive_destination(
+        root,
+        configuration_path.clone(),
+        query_type,
+        &query_id,
+        date_range,
+    );
     if destination.exists() {
         println!(
             "Report already present; download skipped: {}",
@@ -1542,6 +1631,9 @@ async fn download_and_archive(
         return Ok(false);
     }
     let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
+    if let Err(error) = validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
+        return Err(save_rejected_csv_in_workspace(&destination, &csv, &error));
+    }
     fs::create_dir_all(destination.parent().expect("file has parent"))
         .map_err(|error| error.to_string())?;
     fs::write(&destination, csv).map_err(|error| error.to_string())?;
@@ -1559,6 +1651,7 @@ fn archive_destination(
     if let Some(configuration_id) = configuration_path {
         root.push(configuration_id);
     }
+    root.push("flex");
     root.push(query_type);
     root.push(date_range.end.year().to_string());
     let query_type = format_query_type(query_type);
@@ -1568,6 +1661,102 @@ fn archive_destination(
         date_range.end.strftime("%Y%m%d"),
     ));
     root
+}
+
+#[cfg(test)]
+fn save_rejected_csv_to(
+    sandbox_root: &Path,
+    csv: &str,
+    portfolio: &str,
+    query_type: &str,
+    query_id: &str,
+    date_range: &DateRange,
+    validation_error: &str,
+) -> String {
+    let destination = archive_destination(
+        sandbox_root.to_path_buf(),
+        Some(portfolio.to_owned()),
+        query_type,
+        query_id,
+        date_range,
+    );
+    let destination = non_overwriting_path(destination);
+    let result = fs::create_dir_all(destination.parent().expect("sandbox file has parent"))
+        .and_then(|_| fs::write(&destination, csv));
+    match result {
+        Ok(()) => format!(
+            "{validation_error} Rejected CSV saved in sandbox: {}",
+            destination.display()
+        ),
+        Err(error) => {
+            format!("{validation_error} Rejected CSV could not be saved in sandbox: {error}")
+        }
+    }
+}
+
+fn save_rejected_csv_in_workspace(
+    archive_destination: &Path,
+    csv: &str,
+    validation_error: &str,
+) -> String {
+    let Some(year_directory) = archive_destination.parent() else {
+        return format!(
+            "{validation_error} Rejected CSV could not be saved in sandbox: invalid archive destination"
+        );
+    };
+    let Some(query_directory) = year_directory.parent() else {
+        return format!(
+            "{validation_error} Rejected CSV could not be saved in sandbox: invalid archive destination"
+        );
+    };
+    let Some(filename) = archive_destination.file_name() else {
+        return format!(
+            "{validation_error} Rejected CSV could not be saved in sandbox: invalid archive filename"
+        );
+    };
+    let destination = query_directory
+        .join("sandbox")
+        .join(year_directory.file_name().unwrap_or_default())
+        .join(filename);
+    let destination = non_overwriting_path(destination);
+    match fs::create_dir_all(destination.parent().expect("sandbox file has parent"))
+        .and_then(|_| fs::write(&destination, csv))
+    {
+        Ok(()) => format!(
+            "{validation_error} Rejected CSV saved in sandbox: {}",
+            destination.display()
+        ),
+        Err(error) => {
+            format!("{validation_error} Rejected CSV could not be saved in sandbox: {error}")
+        }
+    }
+}
+
+fn non_overwriting_path(destination: PathBuf) -> PathBuf {
+    if !destination.exists() {
+        return destination;
+    }
+    let parent = destination.parent().expect("file has parent");
+    let stem = destination
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .expect("sandbox filename is UTF-8");
+    let extension = destination
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    for attempt in 2usize.. {
+        let name = if extension.is_empty() {
+            format!("{stem}.rejected-{attempt}")
+        } else {
+            format!("{stem}.rejected-{attempt}.{extension}")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    unreachable!("an unused sandbox filename is always found")
 }
 
 fn format_query_type(value: &str) -> String {
@@ -1645,12 +1834,9 @@ fn inventory(args: &[String]) -> Result<()> {
     let (strategy, rules) = workspace_store::load_rules(&vault, &passphrase)?;
     let mut result = Inventory::default();
     for configuration in configurations {
-        for rule in ibkr_flex_core::resolve_workspaces(
-            &rules,
-            &configuration.uuid,
-            &configuration.account,
-            strategy,
-        )? {
+        for rule in
+            ibkr_flex_core::resolve_workspaces(&rules, &configuration.source_filename, strategy)?
+        {
             let root = workspace_store::resolve_path(&rule.path)?;
             for query_type in configuration.query_ids.keys() {
                 scan_query_directory(
@@ -1658,7 +1844,10 @@ fn inventory(args: &[String]) -> Result<()> {
                     &rule.workspace,
                     &configuration.account,
                     query_type,
-                    &root.join(&configuration.account).join(query_type),
+                    &root
+                        .join(&configuration.account)
+                        .join("flex")
+                        .join(query_type),
                     &schema_dir,
                 );
             }
@@ -1698,12 +1887,9 @@ fn workspace_inventory(
     let mut result = Inventory::default();
     let schema_dir = PathBuf::from("schemas/flex");
     for configuration in configurations {
-        for rule in ibkr_flex_core::resolve_workspaces(
-            rules,
-            &configuration.uuid,
-            &configuration.account,
-            strategy,
-        )? {
+        for rule in
+            ibkr_flex_core::resolve_workspaces(rules, &configuration.source_filename, strategy)?
+        {
             let root = workspace_store::resolve_path(&rule.path)?;
             for query_type in configuration.query_ids.keys() {
                 scan_query_directory(
@@ -1711,7 +1897,10 @@ fn workspace_inventory(
                     &rule.workspace,
                     &configuration.account,
                     query_type,
-                    &root.join(&configuration.account).join(query_type),
+                    &root
+                        .join(&configuration.account)
+                        .join("flex")
+                        .join(query_type),
                     &schema_dir,
                 );
             }
@@ -2008,7 +2197,7 @@ mod tests {
     }
 
     #[test]
-    fn configuration_fetches_are_archived_by_uuid_query_and_year() {
+    fn configuration_fetches_are_archived_by_portfolio_and_query_type() {
         let root = PathBuf::from("data");
         let date_range = DateRange {
             start: "2026-11-01".parse::<Date>().unwrap(),
@@ -2024,7 +2213,7 @@ mod tests {
         );
         assert_eq!(
             destination,
-            PathBuf::from("data/perso/cash/2026/flex.1190417.Cash.20261101.20261130.csv")
+            PathBuf::from("data/perso/flex/cash/2026/flex.1190417.Cash.20261101.20261130.csv")
         );
     }
 
@@ -2063,14 +2252,14 @@ mod tests {
         unsafe { std::env::set_var("TEST_SYNC_PASSPHRASE", "passphrase") };
         fs::write(
             directory.join("a.csv"),
-            "account;account_type;flex_query;api_key\na;live;cash;1\n",
+            "portfolio;portfolio_type;flex_query;api_key\na;live;cash;1\n",
         )
         .unwrap();
         config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
         fs::remove_file(directory.join("a.csv")).unwrap();
         fs::write(
             directory.join("b.csv"),
-            "account;account_type;flex_query;api_key\nb;live;cash;2\n",
+            "portfolio;portfolio_type;flex_query;api_key\nb;live;cash;2\n",
         )
         .unwrap();
         config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
@@ -2089,7 +2278,7 @@ mod tests {
             account: "Demo".to_owned(),
             account_type: "live".to_owned(),
             flex_token: None,
-            query_ids: BTreeMap::from([("cash".to_owned(), 42)]),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(42))]),
         };
         let reference =
             CredentialReference::parse(format!("vault:ibkr-flex-token:{}", configuration.uuid))
@@ -2098,5 +2287,47 @@ mod tests {
         credentials.put(reference, SecretValue::new("token"));
 
         assert_eq!(flex_token(&credentials, &configuration).unwrap(), "token");
+    }
+
+    #[test]
+    fn preserves_rejected_csvs_without_overwriting_an_earlier_file() {
+        let directory = std::env::temp_dir().join(format!(
+            "ibkr-flex-sandbox-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let range = DateRange {
+            start: "2026-08-01".parse().unwrap(),
+            end: "2026-08-31".parse().unwrap(),
+            filename: String::new(),
+        };
+        let first = save_rejected_csv_to(
+            &directory,
+            "invalid-one",
+            "perso",
+            "cash",
+            "42",
+            &range,
+            "invalid report",
+        );
+        let second = save_rejected_csv_to(
+            &directory,
+            "invalid-two",
+            "perso",
+            "cash",
+            "42",
+            &range,
+            "invalid report",
+        );
+        assert!(first.contains("sandbox:"), "{first}");
+        assert!(second.contains("rejected-2.csv"), "{second}");
+        let files = std::fs::read_dir(directory.join("perso/flex/cash/2026"))
+            .unwrap()
+            .count();
+        assert_eq!(files, 2);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

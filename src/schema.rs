@@ -1,5 +1,6 @@
 use crate::Result;
 use jiff::civil::Date;
+use regex::Regex;
 use serde::Deserialize;
 use std::{fs, path::Path};
 
@@ -61,6 +62,9 @@ pub fn report_end_from_filename(file: &Path) -> Result<Date> {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or("The CSV file must contain a valid period.")?;
+    if let Some(end) = end_date_from_embedded_dates(period)? {
+        return Ok(end);
+    }
     if let Some((date_start, date_end)) = period.split_once("_to_") {
         let date_start = parse_day(date_start)?;
         let date_end = parse_day(date_end)?;
@@ -88,6 +92,35 @@ pub fn report_end_from_filename(file: &Path) -> Result<Date> {
         10 => parse_day(period),
         _ => Err("The CSV file must contain a valid period.".to_owned()),
     }
+}
+
+fn end_date_from_embedded_dates(filename: &str) -> Result<Option<Date>> {
+    let regex = Regex::new(r"\d{8}").expect("constant date regex");
+    let dates = regex
+        .find_iter(filename)
+        .filter(|item| {
+            let bytes = filename.as_bytes();
+            (item.start() == 0 || !bytes[item.start() - 1].is_ascii_digit())
+                && (item.end() == bytes.len() || !bytes[item.end()].is_ascii_digit())
+        })
+        .collect::<Vec<_>>();
+    if dates.is_empty() {
+        return Ok(None);
+    }
+    if dates.len() != 2 || dates[0].end() == dates[1].start() {
+        return Err("The CSV file must contain exactly two separated YYYYMMDD dates.".to_owned());
+    }
+    let parse = |value: &str| -> Result<Date> {
+        format!("{}-{}-{}", &value[0..4], &value[4..6], &value[6..8])
+            .parse()
+            .map_err(|_| "The CSV file contains an invalid YYYYMMDD date.".to_owned())
+    };
+    let start = parse(dates[0].as_str())?;
+    let end = parse(dates[1].as_str())?;
+    if end < start {
+        return Err("The CSV file end date must be on or after its start date.".to_owned());
+    }
+    Ok(Some(end))
 }
 
 pub(crate) fn read_json<T: for<'a> Deserialize<'a>>(path: impl AsRef<Path>) -> Result<T> {
@@ -148,6 +181,11 @@ mod tests {
         assert_eq!(
             report_end_from_filename(Path::new("2025-08-03_to_2025-08-10.csv")).unwrap(),
             "2025-08-10".parse::<Date>().unwrap()
+        );
+        assert_eq!(
+            report_end_from_filename(Path::new("flex.100000001.Cash.20250801.20250831.csv"))
+                .unwrap(),
+            "2025-08-31".parse::<Date>().unwrap()
         );
     }
 

@@ -143,7 +143,7 @@ fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
     let vault = directory.join("vault é.secrets");
     let exported = directory.join("export é.csv");
     let header =
-        "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token";
+        "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key,is_flex_token";
     let row = format!(
         "1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,{FLEX_TOKEN},cash,100000001,yes"
     );
@@ -247,7 +247,7 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     let archive_root = directory.join("downloads é space");
     let workspace_csv = directory.join("workspace.csv");
     let header =
-        "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token";
+        "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key,is_flex_token";
     let row = format!(
         "1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,{FLEX_TOKEN},cash,100000001,yes"
     );
@@ -276,7 +276,7 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     fs::write(
         &workspace_csv,
         format!(
-            "workspace,path,uuid,regex\nlocal,{},550e8400-e29b-41d4-a716-446655440000,^Portefeuille démo$\n",
+            "workspace,path,portfolio_file\nlocal,{},configuration.csv\n",
             archive_root.to_str().expect("workspace path UTF-8")
         ),
     )
@@ -324,6 +324,7 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
 
     let destination = archive_root
         .join("Portefeuille démo")
+        .join("flex")
         .join("cash")
         .join("2026")
         .join("flex.100000001.Cash.20260801.20260831.csv");
@@ -358,21 +359,19 @@ fn binary_inventories_months_per_workspace_and_reports_excluded_files() {
     fs::write(
         &configuration,
         format!(
-            "schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token\n1,{UUID},perso,live,{FLEX_TOKEN},cash,100000001,yes\n"
+            "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key,is_flex_token\n1,{UUID},perso,live,{FLEX_TOKEN},cash,100000001,yes\n"
         ),
     )
     .expect("write configuration");
     for root in [&first_root, &second_root] {
-        fs::create_dir_all(root.join("perso/cash/2026")).expect("create workspace directory");
+        fs::create_dir_all(root.join("perso/flex/cash/2026")).expect("create workspace directory");
     }
     fs::write(
         &workspace_csv,
         format!(
-            "workspace,path,uuid,regex\nfirst,{},{},\nsecond,{},{},\n",
+            "workspace,path,portfolio_file\nfirst,{},configuration.csv\nsecond,{},configuration.csv\n",
             first_root.display(),
-            UUID,
             second_root.display(),
-            UUID,
         ),
     )
     .expect("write workspace rules");
@@ -427,27 +426,27 @@ fn binary_inventories_months_per_workspace_and_reports_excluded_files() {
     assert!(all_match.success());
 
     fs::write(
-        first_root.join("perso/cash/2026/flex.100000001.Cash.20260801.20260831.csv"),
+        first_root.join("perso/flex/cash/2026/flex.100000001.Cash.20260801.20260831.csv"),
         cash_csv(),
     )
     .expect("write first monthly report");
     fs::write(
-        first_root.join("perso/cash/2026/user-copy-20260804-20260831.csv"),
+        first_root.join("perso/flex/cash/2026/user-copy-20260804-20260831.csv"),
         cash_csv(),
     )
     .expect("write duplicate monthly report");
     fs::write(
-        second_root.join("perso/cash/2026/user-file-20260704-20260731.csv"),
+        second_root.join("perso/flex/cash/2026/user-file-20260704-20260731.csv"),
         cash_csv(),
     )
     .expect("write second monthly report");
     fs::write(
-        first_root.join("perso/cash/2026/history-20260731-20260801.csv"),
+        first_root.join("perso/flex/cash/2026/history-20260731-20260801.csv"),
         cash_csv(),
     )
     .expect("write multi-month report");
     fs::write(
-        second_root.join("perso/cash/2026/no-period.csv"),
+        second_root.join("perso/flex/cash/2026/no-period.csv"),
         cash_csv(),
     )
     .expect("write non-conforming report");
@@ -484,7 +483,7 @@ fn binary_inventories_months_per_workspace_and_reports_excluded_files() {
 }
 
 #[test]
-fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
+fn binary_synchronizes_portfolio_file_workspace_rules_atomically() {
     const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
 
     let directory = temporary_directory();
@@ -499,19 +498,19 @@ fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
     }
     fs::write(
         input.join("perso.csv"),
-        format!("account;account_type;flex_query;api_key;uuid\nperso;live;cash;100000001;{UUID}\n"),
+        format!(
+            "portfolio;portfolio_type;flex_query;api_key;uuid\nperso;live;cash;100000001;{UUID}\n"
+        ),
     )
     .expect("write configuration CSV");
     let workspace_csv = directory.join("workspace.csv");
     fs::write(
         &workspace_csv,
         format!(
-            "workspace,path,uuid,regex\nby-uuid,{},{},\nby-regex,{},,^perso$\nboth,{},{},^perso$\n",
+            "workspace,path,portfolio_file\nfirst,{},perso.csv\nsecond,{},perso.csv\nthird,{},perso.csv\n",
             uuid_root.display(),
-            UUID,
             regex_root.display(),
             both_root.display(),
-            UUID,
         ),
     )
     .expect("write workspace CSV");
@@ -547,7 +546,7 @@ fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
         .expect("list first-match destinations");
     assert!(first_match.status.success());
     let first_match_stdout = String::from_utf8(first_match.stdout).expect("list stdout UTF-8");
-    assert!(first_match_stdout.contains("- perso: by-uuid"));
+    assert!(first_match_stdout.contains("- perso: first"));
 
     let strategy = command()
         .args([
@@ -581,7 +580,7 @@ fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
     assert!(
         String::from_utf8(all_match.stdout)
             .expect("list stdout UTF-8")
-            .contains("- perso: by-uuid, by-regex, both")
+            .contains("- perso: first, second, third")
     );
 
     let updated_root = directory.join("updated-workspace");
@@ -589,9 +588,8 @@ fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
     fs::write(
         &workspace_csv,
         format!(
-            "workspace,path,uuid,regex\nrenamed-and-moved,{},{},^perso$\n",
+            "workspace,path,portfolio_file\nrenamed-and-moved,{},perso.csv\n",
             updated_root.display(),
-            UUID,
         ),
     )
     .expect("write updated workspace CSV");
@@ -629,14 +627,14 @@ fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
     assert!(updated_stdout.contains("renamed-and-moved"));
     assert!(updated_stdout.contains(&updated_root.display().to_string()));
     assert!(updated_stdout.contains("- perso: renamed-and-moved"));
-    assert!(!updated_stdout.contains("by-uuid"));
-    assert!(!updated_stdout.contains("by-regex"));
-    assert!(!updated_stdout.contains("both"));
+    assert!(!updated_stdout.contains("first"));
+    assert!(!updated_stdout.contains("second"));
+    assert!(!updated_stdout.contains("third"));
 
     fs::write(
         &workspace_csv,
         format!(
-            "workspace,path,uuid,regex\ninvalid,{},650e8400-e29b-41d4-a716-446655440000,\n",
+            "workspace,path,portfolio_file\ninvalid,{},unknown.csv\n",
             uuid_root.display()
         ),
     )
@@ -660,7 +658,7 @@ fn binary_synchronizes_uuid_and_regex_workspace_rules_atomically() {
     assert!(
         String::from_utf8(rejected.stderr)
             .expect("synchronization error UTF-8")
-            .contains("Unknown configuration UUID")
+            .contains("Unknown portfolio_file")
     );
 
     let still_persisted = command()

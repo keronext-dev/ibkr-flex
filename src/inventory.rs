@@ -59,6 +59,9 @@ pub fn scan_query_directory(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
+            if path.file_name().and_then(|name| name.to_str()) == Some("sandbox") {
+                continue;
+            }
             scan_query_directory(
                 inventory, workspace, portfolio, query_type, &path, schema_dir,
             );

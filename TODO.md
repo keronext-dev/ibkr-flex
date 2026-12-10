@@ -89,16 +89,16 @@
   `cargo clippy --workspace --all-targets -- -D warnings`. Il reste à faire la
   création interactive de répertoires et la suppression des commandes/formats
   historiques.
-- [x] Synchroniser les règles de destination `workspace,path,uuid,regex` avec
-  les CSV de configuration dans la même transaction du Store. Une règle cible
-  soit un UUID, soit une regex sur le portefeuille, soit les deux en
-  conjonction ; l'ordre est conservé pour `FIRST_MATCH` et `ALL_MATCH`. Les
-  regex sont validées avant persistance, les UUID éventuels sont contrôlés
-  contre le lot importé et les chemins logiques sont validés. Un test du
-  binaire couvre UUID seul, regex seule, combinaison, `ALL_MATCH`, la mise à
-  jour d'un nom et d'une destination de workspace, et le rejet atomique d'un
-  UUID inconnu. Vérifié par `cargo test --test cli_binary`,
-  `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
+- [x] Migrer les règles de destination vers
+  `workspace,path,portfolio_file` : le nom stable du CSV sous `input/` pilote
+  le routage, tandis que l'UUID reste l'identité du Store/Keronext. Préserver
+  l'ordre des règles pour `FIRST_MATCH` et `ALL_MATCH`, valider les noms de
+  fichiers et les chemins, puis couvrir la synchronisation atomique et la
+  distribution multi-workspace. Les identifiants Flex sont optionnels pour
+  l'inventaire et la validation, mais une requête sans ID est explicitement
+  ignorée au téléchargement. Les rapports sont écrits sous
+  `<path>/<portfolio>/flex/<query_type>/<YYYY>/`. Vérifié par
+  `cargo test --workspace` et
   `cargo clippy --workspace --all-targets -- -D warnings`.
 
 - [x] Introduce a storage-agnostic `CredentialStore` contract. Collection
@@ -117,6 +117,13 @@
   `Error:` prefix and English Flex-token status.
 
 ## Download workflow
+
+- [x] Allow an interactive download run to select one configured Flex Query
+  type before the inventory (for example `cash` or `trades`), or all types.
+  The selection filters the inventory preview, missing-report count and
+  download calls without changing the stored configuration. Verified by
+  `cargo test -p ibkr-flex-cli --lib` and
+  `cargo clippy -p ibkr-flex-cli --all-targets -- -D warnings`.
 
 - [x] Add functional menu tests for selection, archive-root handling and
   recovery after an IBKR error. The menu retains failures while subsequent
@@ -137,6 +144,9 @@
   successful distribution. Generated names
   follow `flex.<query_id>.<QueryType>.<start>.<end>.csv`; no existing user
   file is renamed. A downloaded CSV is schema-validated before it is written.
+  A rejected download is preserved without overwrite under `sandbox/` for
+  manual validation; the same `validate FILE --type QUERY_TYPE` workflow is
+  available as a CLI command and from the interactive menu.
   Direct downloads are restricted to a single calendar month. The binary test
   covers independent inventories in two workspaces plus excluded multimonth
   and malformed filenames. Several valid files for one monthly key remain

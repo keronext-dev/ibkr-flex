@@ -62,13 +62,15 @@ ibkr-flex-cli fetch --workspace prod --vault-file ibkr-flex.secrets --passphrase
 L'import prépare et remplace le snapshot du coffre en une opération : en cas
 d'erreur, aucun portefeuille partiellement importé n'est persistant. Une
 configuration existante n'est jamais modifiée implicitement. Les rapports sont
-écrits dans `<racine-workspace>/<portfolio>/<query_type>/<YYYY>/`. Les tokens
+écrits dans `<racine-workspace>/<portfolio>/flex/<query_type>/<YYYY>/`. Les tokens
 ne sont jamais affichés. Ce format alpha n'importe pas les anciens CSV : la
 migration explicite et le menu workspace restent à achever.
 
 Each source CSV under `conf/flex-queries/input/` uses the semicolon-separated
-columns `account;account_type;flex_query;api_key`; `api_key` is the numeric
-Flex Query ID retained for compatibility with the former TOML files. The
+columns `portfolio;portfolio_type;flex_query;api_key`; `api_key` is optional:
+without it the query can be inventoried and validated but cannot be downloaded.
+When supplied, it is the numeric Flex Query ID retained for compatibility with
+the former TOML files. The
 optional `uuid`, `schema_version` and `flex_token` columns are accepted when a
 previous export is copied into `input`; `is_flex_token` is also accepted as an
 optional status column. UUIDs are read from the Store, which is
@@ -134,7 +136,10 @@ After a release build, the direct equivalent is:
 The interactive menu inventories the configured workspaces, then proposes the
 last twelve complete calendar months for each portfolio. It only downloads
 missing monthly reports and writes them to the resolved workspace as
-`<portfolio>/<query_type>/<YYYY>/flex.<query_id>.<QueryType>.<start>.<end>.csv`.
+`<portfolio>/flex/<query_type>/<YYYY>/flex.<query_id>.<QueryType>.<start>.<end>.csv`.
+Before the inventory, select one configured Flex Query type such as `cash` or
+`trades`, or select all types. The selection limits both the missing-report
+preview and the downloads for that interactive run.
 The direct `fetch` command also accepts only a single calendar month; it
 defaults to the last complete month:
 
@@ -200,7 +205,7 @@ import it with an explicit `merge` or `replace` strategy. Exports leave
 `config complete-tokens --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE`
 to fill missing tokens portfolio by portfolio.
 
-Validate a downloaded report against its schema:
+Validate a CSV against the schema of its declared Flex Query type:
 
 ```sh
 cargo run -- validate --type cash downloads/perso/cash/2025/2025-10.csv
@@ -214,9 +219,18 @@ The equivalent direct invocation is:
 
 Validation warns when the report has no data rows. Schemas enforce the exact
 column list in `schemas/flex/<type>/*.json`; column order is significant.
-The CSV filename embeds its period: `YYYY.csv`, `YYYY-MM.csv`,
-`YYYY-MM-DD.csv`, or `<start>_to_<end>.csv`. This period is checked for a
-valid filename, but schema selection uses the current UTC processing date.
+The filename supplies the period and `--type` selects the expected schema.
+It accepts the generated `flex.<query_id>.<QueryType>.<YYYYMMDD>.<YYYYMMDD>.csv`
+form, as well as the historical period names. A header mismatch identifies the
+expected/found column counts and first divergent column; an inconsistent data
+row identifies its row and column count. Schema selection uses the current UTC
+processing date.
+
+The interactive menu contains the same validation workflow. If a report
+downloaded by the CLI fails validation, it is never written to a workspace;
+the original CSV is retained under `./sandbox/<portfolio>/<type>/<year>/` for
+manual inspection. A repeated rejected download receives a `.rejected-N`
+suffix and never overwrites an earlier sandbox file.
 
 ## Local storage
 
@@ -265,19 +279,19 @@ again to rebuild `output/` without the removed files.
 
 `workspace.csv` is synchronized in the same transaction when it is found in
 `input/workspace.csv` or beside that directory at
-`conf/flex-queries/workspace.csv`. Its rules are validated against the UUIDs
-of the configuration CSV batch before the Store is changed.
+`conf/flex-queries/workspace.csv`. Its rules are validated against the input
+CSV filenames of the configuration batch before the Store is changed.
 
-Each rule keeps the columns `workspace,path,uuid,regex`. `uuid` and `regex`
-are individually optional, but one of them is required. A UUID-only rule
-selects that configuration; a regex-only rule selects matching portfolio
-names. When both are present, they are combined: the UUID and the portfolio
-name must both match. For example:
+Each rule keeps the columns `workspace,path,portfolio_file`. `portfolio_file`
+is the stable name of one source file under `input/`; it is used for routing,
+whereas the UUID remains an internal Store/Keronext identity. Several rules may
+target the same file: `FIRST_MATCH` keeps the first one and `ALL_MATCH`
+distributes to every distinct workspace. For example:
 
 ```csv
-workspace;path;uuid;regex
-cto;$HOME/keronext/cto;550e8400-e29b-41d4-a716-446655440000;
-shared;$HOME/keronext/shared;;^perso$
+workspace;path;portfolio_file
+cto;$HOME/keronext/cto;perso.csv
+shared;$HOME/keronext/shared;perso.csv
 ```
 
 ## Scope

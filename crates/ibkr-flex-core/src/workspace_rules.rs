@@ -1,8 +1,8 @@
 use crate::Result;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
-pub const WORKSPACE_RULE_COLUMNS: [&str; 4] = ["workspace", "path", "uuid", "regex"];
+pub const WORKSPACE_RULE_COLUMNS: [&str; 3] = ["workspace", "path", "portfolio_file"];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub enum WorkspaceResolutionStrategy {
@@ -26,12 +26,11 @@ pub struct WorkspaceRule {
     pub workspace: String,
     /// Logical, portable path; `$HOME` is expanded only by the local adapter.
     pub path: String,
-    pub uuid: Option<String>,
-    pub regex: Option<String>,
+    /// Stable input CSV filename identifying the configured portfolio.
+    pub portfolio_file: String,
 }
 
-/// Parses rules without changing their source order. Every expression is
-/// compiled before a caller can persist the returned vector.
+/// Parses rules without changing their source order.
 pub fn parse_workspace_rules(content: &str) -> Result<Vec<WorkspaceRule>> {
     let delimiter = if content.lines().next().unwrap_or_default().contains(';') {
         b';'
@@ -47,7 +46,7 @@ pub fn parse_workspace_rules(content: &str) -> Result<Vec<WorkspaceRule>> {
         .map_err(|error| format!("Invalid workspace CSV: {error}"))?
         .clone();
     if header.iter().collect::<Vec<_>>() != WORKSPACE_RULE_COLUMNS {
-        return Err("Workspace CSV columns must be workspace, path, uuid, regex.".to_owned());
+        return Err("Workspace CSV columns must be workspace, path, portfolio_file.".to_owned());
     }
     let mut rules = Vec::new();
     for (index, row) in reader.records().enumerate() {
@@ -57,22 +56,22 @@ pub fn parse_workspace_rules(content: &str) -> Result<Vec<WorkspaceRule>> {
         let rule = WorkspaceRule {
             workspace: value(0).to_owned(),
             path: value(1).to_owned(),
-            uuid: (!value(2).is_empty()).then(|| value(2).to_owned()),
-            regex: (!value(3).is_empty()).then(|| value(3).to_owned()),
+            portfolio_file: value(2).to_owned(),
         };
-        if rule.workspace.is_empty()
-            || rule.path.is_empty()
-            || (rule.uuid.is_none() && rule.regex.is_none())
-        {
+        if rule.workspace.is_empty() || rule.path.is_empty() || rule.portfolio_file.is_empty() {
             return Err(format!(
-                "Row {line}: workspace and path are required, with at least UUID or regex."
+                "Row {line}: workspace, path and portfolio_file are required."
             ));
         }
-        if rule.uuid.as_deref().is_some_and(|uuid| !is_uuid(uuid)) {
-            return Err(format!("Row {line}: invalid UUID."));
-        }
-        if let Some(regex) = &rule.regex {
-            Regex::new(regex).map_err(|error| format!("Row {line}: invalid regex: {error}"))?;
+        if Path::new(&rule.portfolio_file)
+            .file_name()
+            .and_then(|value| value.to_str())
+            != Some(rule.portfolio_file.as_str())
+            || !rule.portfolio_file.ends_with(".csv")
+        {
+            return Err(format!(
+                "Row {line}: portfolio_file must be a CSV filename without a path."
+            ));
         }
         rules.push(rule);
     }
@@ -84,21 +83,12 @@ pub fn parse_workspace_rules(content: &str) -> Result<Vec<WorkspaceRule>> {
 
 pub fn resolve_workspaces<'a>(
     rules: &'a [WorkspaceRule],
-    uuid: &str,
-    portfolio: &str,
+    portfolio_file: &str,
     strategy: WorkspaceResolutionStrategy,
 ) -> Result<Vec<&'a WorkspaceRule>> {
     let mut selected = Vec::new();
     for rule in rules {
-        let uuid_matches = rule.uuid.as_deref().is_none_or(|expected| expected == uuid);
-        let regex_matches = match &rule.regex {
-            Some(expression) => Regex::new(expression)
-                .map_err(|_| "Invalid regex in stored workspace rule.".to_owned())?
-                .is_match(portfolio),
-            None => true,
-        };
-        if uuid_matches
-            && regex_matches
+        if rule.portfolio_file == portfolio_file
             && !selected
                 .iter()
                 .any(|item: &&WorkspaceRule| item.workspace == rule.workspace)
@@ -121,47 +111,33 @@ pub fn export_workspace_rules(rules: &[WorkspaceRule]) -> Result<String> {
         .map_err(|error| error.to_string())?;
     for rule in rules {
         writer
-            .write_record([
-                &rule.workspace,
-                &rule.path,
-                rule.uuid.as_deref().unwrap_or_default(),
-                rule.regex.as_deref().unwrap_or_default(),
-            ])
+            .write_record([&rule.workspace, &rule.path, &rule.portfolio_file])
             .map_err(|error| error.to_string())?;
     }
     String::from_utf8(writer.into_inner().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())
 }
 
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && [8, 13, 18, 23]
-            .iter()
-            .all(|i| value.as_bytes().get(*i) == Some(&b'-'))
-        && value
-            .bytes()
-            .enumerate()
-            .all(|(i, b)| [8, 13, 18, 23].contains(&i) || b.is_ascii_hexdigit())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
     #[test]
     fn preserves_order_and_resolves_first_or_all() {
-        let rules = parse_workspace_rules(&format!(
-            "workspace;path;uuid;regex\nfirst;$HOME/a;{ID};^cto$\nsecond;/tmp/b;{ID};^cto$\n"
-        ))
+        let rules = parse_workspace_rules(
+            "workspace;path;portfolio_file\nfirst;$HOME/a;perso.csv\nsecond;/tmp/b;perso.csv\n",
+        )
         .unwrap();
         assert_eq!(
-            resolve_workspaces(&rules, ID, "cto", WorkspaceResolutionStrategy::FirstMatch)
+            resolve_workspaces(&rules, "perso.csv", WorkspaceResolutionStrategy::FirstMatch)
                 .unwrap()
-                .len(),
-            1
+                .iter()
+                .map(|rule| rule.workspace.as_str())
+                .collect::<Vec<_>>(),
+            ["first"]
         );
         assert_eq!(
-            resolve_workspaces(&rules, ID, "cto", WorkspaceResolutionStrategy::AllMatch)
+            resolve_workspaces(&rules, "perso.csv", WorkspaceResolutionStrategy::AllMatch)
                 .unwrap()
                 .iter()
                 .map(|rule| rule.workspace.as_str())
@@ -169,30 +145,10 @@ mod tests {
             ["first", "second"]
         );
     }
-    #[test]
-    fn rejects_invalid_expression() {
-        assert!(
-            parse_workspace_rules(&format!("workspace;path;uuid;regex\na;/tmp;{ID};[\n")).is_err()
-        );
-    }
 
     #[test]
-    fn accepts_uuid_or_regex_and_combines_them_when_both_are_present() {
-        let rules = parse_workspace_rules(&format!(
-            "workspace;path;uuid;regex\nby-id;/tmp;{ID};\nby-name;/tmp;;^cto$\nboth;/tmp;{ID};^cto$\n"
-        )).unwrap();
-        assert_eq!(
-            resolve_workspaces(&rules, ID, "cto", WorkspaceResolutionStrategy::AllMatch)
-                .unwrap()
-                .len(),
-            3
-        );
-        assert_eq!(
-            resolve_workspaces(&rules, ID, "other", WorkspaceResolutionStrategy::AllMatch)
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(parse_workspace_rules("workspace;path;uuid;regex\na;/tmp;;\n").is_err());
+    fn rejects_missing_or_non_filename_portfolio_file() {
+        assert!(parse_workspace_rules("workspace;path;portfolio_file\na;/tmp;\n").is_err());
+        assert!(parse_workspace_rules("workspace;path;portfolio_file\na;/tmp;a/b.csv\n").is_err());
     }
 }
