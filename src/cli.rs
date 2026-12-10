@@ -850,6 +850,7 @@ async fn interactive(args: &[String]) -> Result<()> {
                 "Synchronize configuration CSV files with Store".to_owned(),
                 "Export configurations to CSV files".to_owned(),
                 "Complete missing Flex tokens".to_owned(),
+                "Replace an existing Flex token".to_owned(),
                 "View portfolios, Flex Queries and workspaces".to_owned(),
                 "Validate a CSV against a Flex Query schema".to_owned(),
                 "Exit".to_owned(),
@@ -868,14 +869,15 @@ async fn interactive(args: &[String]) -> Result<()> {
             1 => interactive_import_directory(&vault, &passphrase)?,
             2 => interactive_export(&vault, &passphrase)?,
             3 => complete_missing_tokens(&vault, &passphrase)?,
-            4 => {
+            4 => replace_existing_flex_token(&vault, &passphrase)?,
+            5 => {
                 let configurations = collection_store::load(&vault, &passphrase)?;
                 let (strategy, rules) = workspace_store::load_rules(&vault, &passphrase)?;
                 print_configurations(&configurations)?;
                 print_workspace_resolution(&configurations, strategy, &rules)?;
             }
-            5 => interactive_validate(),
-            6 => return Ok(()),
+            6 => interactive_validate(),
+            7 => return Ok(()),
             _ => unreachable!("choice is validated"),
         }
     }
@@ -1224,6 +1226,78 @@ fn complete_missing_tokens(vault: &EncryptedVault, passphrase: &str) -> Result<(
         SynchronizationStrategy::Merge,
     )?;
     println!("Missing Flex tokens completed.");
+    Ok(())
+}
+
+fn replace_existing_flex_token(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let mut configurations = collection_store::load(vault, passphrase)?;
+    let candidates = configurations
+        .iter()
+        .filter(|configuration| configuration.flex_token.is_some())
+        .map(|configuration| {
+            format!(
+                "{} ({})",
+                configuration.account, configuration.source_filename
+            )
+        })
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        println!("No existing Flex token can be replaced; use Complete missing Flex tokens.");
+        return Ok(());
+    }
+    let selected = choose(
+        "Configuration whose Flex token will be replaced",
+        &candidates,
+    )?;
+    let uuid = configurations
+        .iter_mut()
+        .filter(|configuration| configuration.flex_token.is_some())
+        .nth(selected)
+        .expect("choice comes from existing-token configurations")
+        .uuid
+        .clone();
+    let account = configurations
+        .iter()
+        .find(|configuration| configuration.uuid == uuid)
+        .expect("selected configuration still exists")
+        .account
+        .clone();
+    if !confirm(
+        &format!("Replace the existing Flex token for {account}?"),
+        false,
+    )? {
+        println!("Flex token replacement cancelled; no changes were applied.");
+        return Ok(());
+    }
+    let token = secret_prompt("New IBKR Flex token (hidden; leave blank to cancel)")?;
+    if token.is_empty() {
+        println!("Flex token replacement cancelled; no changes were applied.");
+        return Ok(());
+    }
+    replace_flex_token(&mut configurations, &uuid, token)?;
+    collection_store::apply(
+        vault,
+        passphrase,
+        &configurations,
+        SynchronizationStrategy::Merge,
+    )?;
+    println!("Flex token replaced.");
+    Ok(())
+}
+
+fn replace_flex_token(
+    configurations: &mut [ibkr_flex_core::CollectionConfiguration],
+    uuid: &str,
+    token: String,
+) -> Result<()> {
+    let configuration = configurations
+        .iter_mut()
+        .find(|configuration| configuration.uuid == uuid)
+        .ok_or_else(|| format!("Unknown configuration: {uuid}."))?;
+    if configuration.flex_token.is_none() {
+        return Err("No existing Flex token can be replaced for this configuration.".to_owned());
+    }
+    configuration.flex_token = Some(token);
     Ok(())
 }
 
@@ -2194,6 +2268,33 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn replaces_only_an_existing_flex_token() {
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let mut configurations = vec![ibkr_flex_core::CollectionConfiguration {
+            uuid: uuid.to_owned(),
+            source_filename: "perso-ptf.csv".to_owned(),
+            account: "perso-ptf".to_owned(),
+            account_type: "live".to_owned(),
+            flex_token: Some("old-token".to_owned()),
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(42))]),
+        }];
+
+        replace_flex_token(&mut configurations, uuid, "new-token".to_owned()).unwrap();
+
+        assert_eq!(configurations[0].flex_token.as_deref(), Some("new-token"));
+        assert!(
+            replace_flex_token(
+                &mut configurations,
+                "650e8400-e29b-41d4-a716-446655440000",
+                "other-token".to_owned()
+            )
+            .is_err()
+        );
+        configurations[0].flex_token = None;
+        assert!(replace_flex_token(&mut configurations, uuid, "other-token".to_owned()).is_err());
     }
 
     #[test]
