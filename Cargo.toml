@@ -21,7 +21,7 @@ rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-dirs = "6"
+home = "=0.5.11"
 regex = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ibkr-flex-core = { path = "crates/ibkr-flex-core" }

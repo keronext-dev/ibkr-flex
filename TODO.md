@@ -20,6 +20,11 @@
   `rustls`, `rustls-webpki`, `webpki-roots`, `tokio`, `url` et `serde_json` ;
   `chrono` est signalé non maintenu. Aucune dépendance ni exception d'advisory
   n'a été modifiée dans cet incrément.
+- [x] Remplacer `dirs` par `home 0.5.11` pour la résolution portable de
+  `$HOME` : `dirs-sys` introduisait `option-ext` sous MPL-2.0, refusée par la
+  politique. `home` est MIT/Apache-2.0 ; aucun élargissement ni exception MPL
+  n'a été ajouté. Vérifié par `cargo deny --locked --all-features` sur les
+  cibles Linux, Windows et macOS.
 - [ ] Traiter les advisories RustSec par une mise à jour qualifiée des
   dépendances, notamment le correctif `rustls >= 0.23.46`, sans contourner le
   contrôle bloquant.

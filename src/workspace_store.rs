@@ -83,7 +83,7 @@ pub fn resolve_path(logical: &str) -> crate::Result<PathBuf> {
     let path =
         if logical == "$HOME" || logical.starts_with("$HOME/") || logical.starts_with("$HOME\\") {
             let home =
-                dirs::home_dir().ok_or("The user home directory could not be determined.")?;
+                home::home_dir().ok_or("The user home directory could not be determined.")?;
             let suffix = logical
                 .strip_prefix("$HOME")
                 .expect("prefix checked")
