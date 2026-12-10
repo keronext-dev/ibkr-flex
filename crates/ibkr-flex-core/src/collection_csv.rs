@@ -170,10 +170,8 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
                 row + 2
             ));
         }
-        for column in ["account"] {
-            if value(column).is_empty() {
-                return Err(format!("Row {}: {column} is required.", row + 2));
-            }
+        if value("account").is_empty() {
+            return Err(format!("Row {}: account is required.", row + 2));
         }
         let query = value("flex_query");
         if !FLEX_QUERY_TYPES.contains(&query) {
@@ -243,9 +241,11 @@ pub fn export_collection_configurations_with_flex_tokens(
         .map_err(|error| error.to_string())?;
     for configuration in configurations {
         for (query, id) in &configuration.query_ids {
-            let flex_token = include_flex_tokens
-                .then(|| configuration.flex_token.as_deref().unwrap_or_default())
-                .unwrap_or_default();
+            let flex_token = if include_flex_tokens {
+                configuration.flex_token.as_deref().unwrap_or_default()
+            } else {
+                ""
+            };
             let token_status = if configuration.flex_token.is_some() {
                 "yes"
             } else {

@@ -901,6 +901,9 @@ fn print_configurations(configurations: &[ibkr_flex_core::CollectionConfiguratio
         return Err("No configuration in the store.".to_owned());
     }
     for configuration in configurations {
+        // Intentional user-requested CLI display after the caller has unlocked
+        // the local vault. This is stdout, not an application log; Flex tokens
+        // and report contents are never written here.
         println!("Account: {}", configuration.account);
         println!("UUID: {}", configuration.uuid);
         println!("Account type: {}", configuration.account_type);
