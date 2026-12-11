@@ -66,9 +66,19 @@ configuration existante n'est jamais modifiée implicitement. Les rapports sont
 ne sont jamais affichés. Ce format alpha n'importe pas les anciens CSV : la
 migration explicite et le menu workspace restent à achever.
 
-Each source CSV under `conf/flex-queries/input/` uses the semicolon-separated
-columns `portfolio;portfolio_type;flex_query;api_key`; `api_key` is optional:
-without it the query can be inventoried and validated but cannot be downloaded.
+Each source CSV under `conf/flex-queries/input/` requires the semicolon-separated
+columns `portfolio;portfolio_type;flex_query`. It can additionally contain
+`api_key` and `min_date`, both optional. `min_date` is an inclusive lower bound written as
+`YYYYMMDD`: the interactive workflow never requests a monthly period whose
+last day is earlier than that date. For example, `20260115` still allows the
+January 2026 report, but excludes December 2025 and older months. Without it,
+the workflow considers the usual last twelve closed months. Without `api_key`
+the query can be inventoried and validated but cannot be downloaded.
+`min_date` belongs to the `flex_query` on its row, not to the whole portfolio.
+When IBKR returns the exact no-data response for a month, the Store advances
+only that query's `min_date` to the first day of the following month. It never
+lowers an existing bound, so later interactive runs do not ask that query for
+the month or older ones again.
 When supplied, it is the numeric Flex Query ID retained for compatibility with
 the former TOML files. The
 optional `uuid`, `schema_version` and `flex_token` columns are accepted when a
@@ -113,11 +123,11 @@ Each query type has a schema directory, for example
 [`schemas/flex/cash/`](schemas/flex/cash/). Each JSON file in that directory
 defines one version and records the expected CSV columns in their exact order.
 
-Each schema includes a non-empty string `version_number` and validity period:
-`date_start` is required, while `date_end: null` means that the version is
-currently active. Dates use the `YYYY-MM-DD` format.
-The validator selects the only schema whose validity period covers the current
-UTC processing date; overlapping periods are rejected.
+Each schema includes a positive integer `version_number`, `sections` and the
+expected `columns` in exact order. Published files are immutable and named
+`v1.json`, `v2.json`, and so on. The highest numeric version is recommended
+for new downloads; validation instead matches the CSV header against every
+known version, independently from its accounting period.
 
 ## Usage
 
@@ -219,17 +229,17 @@ The equivalent direct invocation is:
 
 Validation warns when the report has no data rows. Schemas enforce the exact
 column list in `schemas/flex/<type>/*.json`; column order is significant.
-The filename supplies the period and `--type` selects the expected schema.
-It accepts the generated `flex.<query_id>.<QueryType>.<YYYYMMDD>.<YYYYMMDD>.csv`
-form, as well as the historical period names. A header mismatch identifies the
-expected/found column counts and first divergent column; an inconsistent data
-row identifies its row and column count. Schema selection uses the current UTC
-processing date.
+The filename is not used to select a schema. A header mismatch identifies the
+recommended version's expected/found column counts and first divergent column;
+an inconsistent data row identifies its row and column count. When an older
+known schema is detected, validation succeeds and reports both its version and
+the latest available version.
 
 The interactive menu contains the same validation workflow. If a report
 downloaded by the CLI fails validation, it is never written to a workspace;
-the original CSV is retained under `./sandbox/<portfolio>/<type>/<year>/` for
-manual inspection. A repeated rejected download receives a `.rejected-N`
+the original CSV is retained under
+`<workspace>/<portfolio>/flex/<type>/sandbox/<year>/` for manual inspection.
+A repeated rejected download receives a `.rejected-N`
 suffix and never overwrites an earlier sandbox file.
 
 ## Local storage

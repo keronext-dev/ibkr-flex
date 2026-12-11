@@ -12,5 +12,7 @@ pub type Result<T> = std::result::Result<T, String>;
 pub use cli::run;
 pub use config::DEFAULT_ARCHIVE_ROOT;
 pub use fetch::download_report;
-pub use schema::{Schema, report_end_from_filename, schema_for_report};
+pub use schema::{
+    Schema, recommended_schema, report_end_from_filename, schema_for_report, schemas_for_query,
+};
 pub use validate::{ValidationResult, validate_csv, validate_csv_bytes};
