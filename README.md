@@ -346,8 +346,11 @@ Releases are rebuilt only from an existing `vX.Y.Z` tag whose commit is
 reachable from `main`. The workflow validates the package version, packages
 every required platform, then generates `SHA256SUMS`. It creates or reuses a
 draft release and publishes it only after the complete build matrix succeeds.
+After a failed run, use **Actions → Release → Run workflow** with the existing
+tag (for example `v0.1.0-alpha.2`); do not delete or recreate it. The manual
+run compiles the tag's commit even when the selected workflow branch differs.
 Existing release assets are never overwritten: resolve a failed draft
-explicitly before rerunning the tag workflow.
+explicitly before rerunning the workflow.
 
 Dependency licences are enforced in CI and before every release with pinned
 `cargo-deny 0.22.3`. Install and run the same check locally with:

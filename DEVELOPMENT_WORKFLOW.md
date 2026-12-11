@@ -32,8 +32,20 @@ merge*, puis supprimer la branche distante. Ne pas pousser directement sur
 - `build.yml` : compilation release et smoke tests Linux x86_64, Windows
   x86_64 et macOS ARM64 ; macOS est optionnel afin de ne pas attendre
   inutilement un runner macOS pendant le développement ou la publication ;
-- `release.yml` : packaging et publication uniquement sur un tag `v*` dont le
-  commit est atteignable depuis `main`.
+- `release.yml` : packaging et publication sur un tag `v*` dont le commit est
+  atteignable depuis `main`. Une relance manuelle cible explicitement un tag
+  existant et compile toujours son commit, indépendamment de la branche choisie
+  dans l'interface GitHub.
+
+## Reprise d'une publication de release
+
+Si une publication échoue après la création du tag, ne pas supprimer ni
+recréer ce tag. Dans **Actions → Release → Run workflow**, sélectionner une
+branche contenant le workflow corrigé (normalement `main`) et renseigner le
+tag existant, par exemple `v0.1.0-alpha.2`. Le workflow vérifie l'existence du
+tag, son accessibilité depuis `main` et la concordance avec la version du
+paquet avant de reconstruire ce commit. Il ne peut reprendre qu'une release
+absente ou encore en brouillon ; une release déjà publiée reste protégée.
 
 Les workflows de PR et de `main` annulent leur exécution devenue obsolète
 lorsqu'un commit plus récent arrive. Les branches de travail ne déclenchent pas
