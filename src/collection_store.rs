@@ -1,4 +1,6 @@
-use ibkr_flex_core::{CollectionConfiguration, SynchronizationStrategy};
+use ibkr_flex_core::{
+    CollectionConfiguration, SynchronizationStrategy, validate_unique_portfolio_names,
+};
 use keronext_credentials_core::SecretValue;
 use keronext_vault_core::EncryptedVault;
 
@@ -132,6 +134,19 @@ pub fn apply_to_snapshot(
     imported: &[CollectionConfiguration],
     strategy: SynchronizationStrategy,
 ) -> crate::Result<()> {
+    let mut proposed = if strategy == SynchronizationStrategy::Merge {
+        configurations_from_snapshot(snapshot)?
+            .into_iter()
+            .map(|configuration| (configuration.uuid.clone(), configuration))
+            .collect()
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    for configuration in imported {
+        proposed.insert(configuration.uuid.clone(), configuration.clone());
+    }
+    validate_unique_portfolio_names(&proposed.into_values().collect::<Vec<_>>())?;
+
     let mut preserved_tokens = std::collections::BTreeMap::new();
     if strategy == SynchronizationStrategy::Replace {
         for configuration in imported
@@ -168,6 +183,23 @@ pub fn apply_to_snapshot(
     Ok(())
 }
 
+fn configurations_from_snapshot(
+    snapshot: &std::collections::BTreeMap<String, SecretValue>,
+) -> crate::Result<Vec<CollectionConfiguration>> {
+    snapshot
+        .iter()
+        .filter_map(|(reference, value)| {
+            reference
+                .strip_prefix(CONFIG_PREFIX)
+                .map(|uuid| (uuid, value))
+        })
+        .map(|(uuid, value)| {
+            toml::from_str(value.expose_ref())
+                .map_err(|_| format!("Invalid store configuration: {uuid}."))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,13 +231,13 @@ mod tests {
             },
         )
         .unwrap();
+        let first = config("550e8400-e29b-41d4-a716-446655440000", Some("token"));
+        let mut second = config("650e8400-e29b-41d4-a716-446655440000", Some("other"));
+        second.account = "Other".to_owned();
         apply(
             &vault,
             "passphrase",
-            &[
-                config("550e8400-e29b-41d4-a716-446655440000", Some("token")),
-                config("650e8400-e29b-41d4-a716-446655440000", Some("other")),
-            ],
+            &[first, second],
             SynchronizationStrategy::Merge,
         )
         .unwrap();
@@ -277,6 +309,49 @@ mod tests {
         assert_eq!(restored[0].query_ids["cash"], Some(1));
         assert!(restored[0].flex_token.is_none());
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn refuses_a_case_insensitive_duplicate_name_without_mutating_the_store() {
+        let path = std::env::temp_dir().join(format!(
+            "ibkr-flex-duplicate-name-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = std::fs::remove_file(&path);
+        let vault = EncryptedVault::with_kdf(
+            &path,
+            keronext_vault_core::KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        apply(
+            &vault,
+            "passphrase",
+            &[config(
+                "550e8400-e29b-41d4-a716-446655440000",
+                Some("token"),
+            )],
+            SynchronizationStrategy::Merge,
+        )
+        .unwrap();
+        let mut duplicate = config("650e8400-e29b-41d4-a716-446655440000", Some("other"));
+        duplicate.account = "demo".to_owned();
+
+        let error = apply(
+            &vault,
+            "passphrase",
+            &[duplicate],
+            SynchronizationStrategy::Merge,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("Duplicate portfolio name"));
+        assert_eq!(load(&vault, "passphrase").unwrap().len(), 1);
         let _ = std::fs::remove_file(path);
     }
 

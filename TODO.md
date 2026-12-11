@@ -86,6 +86,13 @@
 
 ## Configuration locale
 
+- [x] Garantir l'unicité des noms de portefeuille dans le socle public
+  `ibkr-flex-core`, par comparaison insensible à la casse et aux espaces
+  périphériques. Les imports et synchronisations valident l'état final avant
+  toute écriture atomique et refusent deux UUID distincts portant le même nom ;
+  le Store demeure inchangé en cas de refus. Vérifié par
+  `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
+  `cargo clippy --workspace --all-targets -- -D warnings`.
 - [x] Commencer le modèle alpha multi-workspace dans le coffre chiffré
   transitoire : CSV explicite `workspace;portfolio;environment;query_type;query_id;token`,
   clé logique `(workspace, portfolio)`, chemins locaux séparés du CSV, refus

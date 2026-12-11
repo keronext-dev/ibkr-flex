@@ -9,7 +9,7 @@ pub use collection_csv::{
     COLLECTION_CONFIGURATION_COLUMNS, CollectionConfiguration, FLEX_QUERY_TYPES,
     SynchronizationPreview, SynchronizationStrategy, export_collection_configurations,
     export_collection_configurations_with_flex_tokens, parse_collection_configurations,
-    preview_synchronization, validate_unique_flex_queries,
+    preview_synchronization, validate_unique_flex_queries, validate_unique_portfolio_names,
 };
 pub use workspace_csv::{
     WORKSPACE_CONFIGURATION_COLUMNS, WorkspacePortfolioConfiguration,
