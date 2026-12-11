@@ -1,7 +1,5 @@
 {
-  "date_start": "2000-01-01",
-  "date_end": null,
-  "version_number": "test-v1",
+  "version_number": "1",
   "sections": [],
   "columns": ["ClientAccountID", "Amount"]
 }

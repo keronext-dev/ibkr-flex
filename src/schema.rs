@@ -4,94 +4,124 @@ use regex::Regex;
 use serde::Deserialize;
 use std::{fs, path::Path};
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Schema {
-    date_start: String,
-    date_end: Option<String>,
     pub version_number: String,
     pub(crate) sections: Vec<String>,
     pub(crate) columns: Vec<String>,
 }
 
-pub fn schema_for_report(
-    schema_dir: &Path,
-    query_type: &str,
-    processing_date: Date,
-) -> Result<Schema> {
+/// Loads every published schema version for one Flex Query type. Schema files
+/// are immutable `v<positive integer>.json` files and are sorted numerically.
+pub fn schemas_for_query(schema_dir: &Path, query_type: &str) -> Result<Vec<Schema>> {
     let type_dir = schema_dir.join(query_type);
     let entries = fs::read_dir(&type_dir)
         .map_err(|error| format!("Unable to read {}: {error}", type_dir.display()))?;
-    let mut schema_paths = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("json"))
-        .collect::<Vec<_>>();
-    schema_paths.sort();
-
-    let mut matches = Vec::new();
-    for path in schema_paths {
-        let schema: Schema = read_json(&path)?;
-        if schema_covers_processing_date(&schema, processing_date)? {
-            matches.push((path, schema));
+    let mut schemas = Vec::new();
+    for entry in entries.filter_map(|entry| entry.ok()) {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
         }
+        let filename_version = version_from_filename(&path)?;
+        let schema: Schema = read_json(&path)?;
+        let version = numeric_version(&schema.version_number)?;
+        if version != filename_version {
+            return Err(format!(
+                "Schema {} has version_number {} but its filename requires {}.",
+                path.display(),
+                schema.version_number,
+                filename_version
+            ));
+        }
+        if has_duplicates(&schema.columns) {
+            return Err(format!(
+                "Schema {} contains duplicate column names.",
+                path.display()
+            ));
+        }
+        schemas.push((version, schema));
     }
+    if schemas.is_empty() {
+        return Err(format!(
+            "No schema version found in {}.",
+            type_dir.display()
+        ));
+    }
+    schemas.sort_by_key(|(version, _)| *version);
+    if schemas.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(format!(
+            "Duplicate schema version in {}.",
+            type_dir.display()
+        ));
+    }
+    Ok(schemas.into_iter().map(|(_, schema)| schema).collect())
+}
 
-    match matches.len() {
-        1 => Ok(matches.pop().expect("one schema").1),
-        0 => Err(format!(
-            "No schema applies to processing date {} in {}.",
-            processing_date,
-            type_dir.display()
-        )),
-        _ => Err(format!(
-            "Multiple schemas apply to processing date {} in {}: validity periods overlap.",
-            processing_date,
-            type_dir.display()
-        )),
-    }
+/// The highest numeric published version is the recommended version for new
+/// downloads. Validation of existing files still accepts every version.
+pub fn recommended_schema(schema_dir: &Path, query_type: &str) -> Result<Schema> {
+    Ok(schemas_for_query(schema_dir, query_type)?
+        .into_iter()
+        .last()
+        .expect("schema list is non-empty"))
+}
+
+/// Compatibility API retained for callers that previously supplied a date.
+/// Schema selection is deliberately independent from the accounting period.
+pub fn schema_for_report(
+    schema_dir: &Path,
+    query_type: &str,
+    _processing_date: Date,
+) -> Result<Schema> {
+    recommended_schema(schema_dir, query_type)
 }
 
 pub fn report_end_from_filename(file: &Path) -> Result<Date> {
     if file.extension().and_then(|extension| extension.to_str()) != Some("csv") {
-        return Err(
-            "The CSV file must be named YYYY, YYYY-MM, YYYY-MM-DD, or <start>_to_<end>.csv."
-                .to_owned(),
-        );
+        return Err("The CSV file must have a .csv extension.".to_owned());
     }
     let period = file
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or("The CSV file must contain a valid period.")?;
-    if let Some(end) = end_date_from_embedded_dates(period)? {
-        return Ok(end);
-    }
-    if let Some((date_start, date_end)) = period.split_once("_to_") {
-        let date_start = parse_day(date_start)?;
-        let date_end = parse_day(date_end)?;
-        if date_end < date_start {
-            return Err("The CSV file end date must be on or after its start date.".to_owned());
-        }
-        return Ok(date_end);
-    }
-    match period.len() {
-        4 => {
-            let year = period
-                .parse::<i32>()
-                .map_err(|_| "The CSV file must contain a valid period.".to_owned())?;
-            format!("{year}-01-01")
-                .parse::<Date>()
-                .map(|date| date.last_of_year())
-                .map_err(|_| "The CSV file must contain a valid period.".to_owned())
-        }
-        7 => {
-            let month = format!("{period}-01")
-                .parse::<Date>()
-                .map_err(|_| "The CSV file must contain a valid period.".to_owned())?;
-            Ok(last_day(month))
-        }
-        10 => parse_day(period),
-        _ => Err("The CSV file must contain a valid period.".to_owned()),
-    }
+    let Some(end) = end_date_from_embedded_dates(period)? else {
+        return Err("The CSV file must contain exactly two separated YYYYMMDD dates.".to_owned());
+    };
+    Ok(end)
+}
+
+fn version_from_filename(path: &Path) -> Result<u64> {
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| format!("Invalid schema filename: {}.", path.display()))?;
+    let value = stem.strip_prefix('v').ok_or_else(|| {
+        format!(
+            "Schema filename must be v<version>.json: {}.",
+            path.display()
+        )
+    })?;
+    numeric_version(value)
+}
+
+pub(crate) fn numeric_version(value: &str) -> Result<u64> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|version| *version > 0)
+        .ok_or_else(|| "version_number must be a positive integer.".to_owned())
+}
+
+pub(crate) fn has_duplicates(values: &[String]) -> bool {
+    let mut sorted = values.to_vec();
+    sorted.sort();
+    sorted.windows(2).any(|pair| pair[0] == pair[1])
+}
+
+pub(crate) fn read_json<T: for<'a> Deserialize<'a>>(path: impl AsRef<Path>) -> Result<T> {
+    serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())
 }
 
 fn end_date_from_embedded_dates(filename: &str) -> Result<Option<Date>> {
@@ -123,65 +153,12 @@ fn end_date_from_embedded_dates(filename: &str) -> Result<Option<Date>> {
     Ok(Some(end))
 }
 
-pub(crate) fn read_json<T: for<'a> Deserialize<'a>>(path: impl AsRef<Path>) -> Result<T> {
-    serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())
-}
-
-fn schema_covers_processing_date(schema: &Schema, processing_date: Date) -> Result<bool> {
-    if schema.version_number.trim().is_empty() {
-        return Err("version_number must not be empty.".to_owned());
-    }
-    let date_start = schema
-        .date_start
-        .parse::<Date>()
-        .map_err(|_| "date_start must use YYYY-MM-DD format.".to_owned())?;
-    let date_end = if let Some(date_end) = &schema.date_end {
-        let date_end = date_end
-            .parse::<Date>()
-            .map_err(|_| "date_end must use YYYY-MM-DD format.".to_owned())?;
-        if date_end < date_start {
-            return Err("date_end must be on or after date_start.".to_owned());
-        }
-        Some(date_end)
-    } else {
-        None
-    };
-    Ok(processing_date >= date_start && date_end.is_none_or(|date| processing_date <= date))
-}
-
-fn parse_day(value: &str) -> Result<Date> {
-    value
-        .parse::<Date>()
-        .map_err(|_| "The CSV file must contain a valid period.".to_owned())
-}
-
-fn last_day(month: Date) -> Date {
-    month.last_of_month()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn gets_the_end_date_from_supported_filenames() {
-        assert_eq!(
-            report_end_from_filename(Path::new("2026.csv")).unwrap(),
-            "2026-12-31".parse::<Date>().unwrap()
-        );
-        assert_eq!(
-            report_end_from_filename(Path::new("2026-08.csv")).unwrap(),
-            "2026-08-31".parse::<Date>().unwrap()
-        );
-        assert_eq!(
-            report_end_from_filename(Path::new("2025-08-03.csv")).unwrap(),
-            "2025-08-03".parse::<Date>().unwrap()
-        );
-        assert_eq!(
-            report_end_from_filename(Path::new("2025-08-03_to_2025-08-10.csv")).unwrap(),
-            "2025-08-10".parse::<Date>().unwrap()
-        );
+    fn gets_the_end_date_from_generated_filename() {
         assert_eq!(
             report_end_from_filename(Path::new("flex.100000001.Cash.20250801.20250831.csv"))
                 .unwrap(),
@@ -190,14 +167,20 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_last_day_of_leap_and_common_february() {
-        assert_eq!(
-            report_end_from_filename(Path::new("2024-02.csv")).unwrap(),
-            "2024-02-29".parse::<Date>().unwrap()
-        );
-        assert_eq!(
-            report_end_from_filename(Path::new("2025-02.csv")).unwrap(),
-            "2025-02-28".parse::<Date>().unwrap()
-        );
+    fn cash_v2_preserves_v1_and_inserts_dividend_type() {
+        let schemas = schemas_for_query(Path::new("schemas/flex"), "cash").unwrap();
+        let v1 = schemas
+            .iter()
+            .find(|schema| schema.version_number == "1")
+            .unwrap();
+        let v2 = schemas
+            .iter()
+            .find(|schema| schema.version_number == "2")
+            .unwrap();
+        assert_eq!(v1.columns.len(), 45);
+        assert_eq!(v2.columns.len(), 46);
+        assert_eq!(v2.columns[31], "Type");
+        assert_eq!(v2.columns[32], "DividendType");
+        assert_eq!(v2.columns[33], "TradeID");
     }
 }

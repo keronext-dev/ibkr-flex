@@ -128,6 +128,15 @@
 
 ## Download workflow
 
+- [x] Version schema files independently from accounting periods: all schema
+  JSON files retain only `version_number`, `sections` and `columns`; immutable
+  `vN.json` versions are loaded numerically, with the highest version
+  recommended for new reports. Existing CSVs are detected by an exact header
+  match against every known version. Cash V2 adds `DividendType` between
+  `Type` and `TradeID`, while Cash V1 remains accepted. Verified by
+  `cargo test --workspace` and
+  `cargo clippy --workspace --all-targets -- -D warnings`.
+
 - [x] Allow an interactive download run to select one configured Flex Query
   type before the inventory (for example `cash` or `trades`), or all types.
   The selection filters the inventory preview, missing-report count and
@@ -145,6 +154,12 @@
   error `1018`, without retrying invalid credentials or invalid queries. The
   transient Flex V3 codes `1001`, `1004`–`1009`, `1019` and `1021` wait five
   seconds; `1018` preserves its 60-second backoff.
+- [x] Treat the exact IBKR response `Statement is not available.` as an
+  expected no-data condition: do not retry it, and stop requesting older
+  months for that Flex Query in the current portfolio run. Other errors retain
+  the interactive retry/skip workflow. Verified by
+  `cargo test -p ibkr-flex-cli --lib` and
+  `cargo clippy -p ibkr-flex-cli --all-targets -- -D warnings`.
 - [x] Build an in-memory, schema-validating monthly inventory from workspace
   files. A valid file name contains exactly two separated `YYYYMMDD` dates in
   one month; multi-month and invalid files are reported and excluded. The

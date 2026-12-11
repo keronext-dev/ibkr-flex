@@ -1105,6 +1105,7 @@ async fn download_missing_months_interactive<C: CredentialStore>(
             _ => unreachable!(),
         }
         let mut period = last_complete_month();
+        let mut unavailable_statement_types = BTreeSet::new();
         for _ in 0..12 {
             let month = format!("{:04}{:02}", period.start.year(), period.start.month());
             for (query_type, query_id) in configuration
@@ -1112,6 +1113,9 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                 .iter()
                 .filter(|(query_type, _)| query_types.contains(query_type))
             {
+                if unavailable_statement_types.contains(query_type) {
+                    continue;
+                }
                 let Some(query_id) = query_id else {
                     eprintln!(
                         "WARNING {} has no Flex Query ID; {query_type} cannot be downloaded.",
@@ -1149,6 +1153,13 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                             break;
                         }
                         Err(error) => {
+                            if is_statement_unavailable(&error) {
+                                eprintln!(
+                                    "INFO {query_type} {month}: IBKR reports no statement; older months for this Flex Query will be skipped."
+                                );
+                                unavailable_statement_types.insert(query_type.clone());
+                                break;
+                            }
                             eprintln!("{query_type} {month}: {error}");
                             if !confirm("Retry this portfolio after an error?", false)? {
                                 continue 'portfolios;
@@ -1187,6 +1198,10 @@ async fn download_missing_months_interactive<C: CredentialStore>(
         eprintln!("WARNING {warning}");
     }
     Ok(())
+}
+
+fn is_statement_unavailable(error: &str) -> bool {
+    error.trim() == "IBKR SendRequest : Statement is not available."
 }
 
 fn configured_query_types(
@@ -1590,17 +1605,20 @@ async fn download_and_distribute(
         return Ok(());
     }
     let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
-    if let Err(error) = validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
-        let saved = pending
-            .iter()
-            .map(|(workspace, destination)| {
-                format!(
-                    "{workspace}: {}",
-                    save_rejected_csv_in_workspace(destination, &csv, &error)
-                )
-            })
-            .collect::<Vec<_>>();
-        return Err(saved.join("; "));
+    match validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
+        Ok(result) => warn_if_schema_is_outdated(query_type, &result),
+        Err(error) => {
+            let saved = pending
+                .iter()
+                .map(|(workspace, destination)| {
+                    format!(
+                        "{workspace}: {}",
+                        save_rejected_csv_in_workspace(destination, &csv, &error)
+                    )
+                })
+                .collect::<Vec<_>>();
+            return Err(saved.join("; "));
+        }
     }
     let mut failures = Vec::new();
     for (workspace, destination) in pending {
@@ -1705,8 +1723,9 @@ async fn download_and_archive(
         return Ok(false);
     }
     let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
-    if let Err(error) = validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
-        return Err(save_rejected_csv_in_workspace(&destination, &csv, &error));
+    match validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
+        Ok(result) => warn_if_schema_is_outdated(query_type, &result),
+        Err(error) => return Err(save_rejected_csv_in_workspace(&destination, &csv, &error)),
     }
     fs::create_dir_all(destination.parent().expect("file has parent"))
         .map_err(|error| error.to_string())?;
@@ -1735,6 +1754,15 @@ fn archive_destination(
         date_range.end.strftime("%Y%m%d"),
     ));
     root
+}
+
+fn warn_if_schema_is_outdated(query_type: &str, result: &crate::ValidationResult) {
+    if result.schema_version != result.recommended_schema_version {
+        eprintln!(
+            "WARNING: downloaded {query_type} report matches schema v{}; v{} is the latest available version. Consider recreating the IBKR Flex Query.",
+            result.schema_version, result.recommended_schema_version
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1889,9 +1917,15 @@ fn validate(args: &[String]) -> Result<()> {
         eprintln!("WARNING: report contains no data rows.");
     }
     println!(
-        "Validation succeeded: {file} (schema v{})",
-        result.schema_version
+        "Validation succeeded: {file} (detected schema v{}, latest v{})",
+        result.schema_version, result.recommended_schema_version
     );
+    if result.schema_version != result.recommended_schema_version {
+        eprintln!(
+            "WARNING: this report uses schema v{}; v{} is the latest available version. Consider recreating the IBKR Flex Query for future downloads.",
+            result.schema_version, result.recommended_schema_version
+        );
+    }
     Ok(())
 }
 
@@ -2236,6 +2270,17 @@ mod tests {
     fn interactive_menu_rejects_a_custom_archive_root() {
         let args = vec!["--root".to_owned(), "/archives/ibkr".to_owned()];
         assert!(positional_args(&args, INTERACTIVE_OPTIONS).is_err());
+    }
+
+    #[test]
+    fn recognizes_the_ibkr_no_statement_response() {
+        assert!(is_statement_unavailable(
+            "IBKR SendRequest : Statement is not available."
+        ));
+        assert!(!is_statement_unavailable(
+            "IBKR SendRequest : Server is unavailable."
+        ));
+        assert!(!is_statement_unavailable("Statement is not available."));
     }
 
     #[test]
