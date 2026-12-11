@@ -352,6 +352,10 @@ run compiles the tag's commit even when the selected workflow branch differs.
 Existing release assets are never overwritten: resolve a failed draft
 explicitly before rerunning the workflow.
 
+Release builds deliberately do not use the GitHub Actions Cargo cache. This
+avoids consuming an artifact that a branch workflow could otherwise influence;
+the additional build time is an intentional release-security trade-off.
+
 Dependency licences are enforced in CI and before every release with pinned
 `cargo-deny 0.22.3`. Install and run the same check locally with:
 

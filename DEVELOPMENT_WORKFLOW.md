@@ -47,6 +47,15 @@ tag, son accessibilité depuis `main` et la concordance avec la version du
 paquet avant de reconstruire ce commit. Il ne peut reprendre qu'une release
 absente ou encore en brouillon ; une release déjà publiée reste protégée.
 
+Les jobs de release ne restaurent ni n'écrivent de cache Cargo : une
+publication est volontairement plus lente afin de ne pas consommer un cache
+accessible depuis des branches de travail. Le tag manuel reste une entrée non
+fiable pour l'analyse statique, mais il est refusé avant toute compilation s'il
+n'existe pas, si son commit n'est pas atteignable depuis `main`, ou si la
+version du paquet ne lui correspond pas. Les alertes CodeQL restantes de type
+`actions/cache-poisoning/poisonable-step` peuvent être fermées avec cette
+justification après vérification que ces trois contrôles sont inchangés.
+
 Les workflows de PR et de `main` annulent leur exécution devenue obsolète
 lorsqu'un commit plus récent arrive. Les branches de travail ne déclenchent pas
 de workflow `push` en plus de leur PR. Les workflows de PR utilisent
