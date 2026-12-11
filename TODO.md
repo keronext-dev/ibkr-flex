@@ -33,8 +33,8 @@
   contrôles DevSecOps sur PR et `main`; `build.yml` compile et smoke-teste les
   plateformes sur les mêmes événements et chaque nuit à 02:30 UTC si
   `main` a changé depuis la dernière nightly réussie. macOS est configurable
-  par `ENABLE_MACOS` pour les PR, les pushes et la nightly, ou déclenchable
-  manuellement seul ; il reste obligatoire pour les releases. Les pushes de
+  par `ENABLE_MACOS` pour les PR, les pushes, la nightly et les releases, ou
+  déclenchable manuellement seul. Les pushes de
   branches de travail sont
   supprimés pour éviter les doublons avec les PR.
 - [x] Ajouter une release en deux temps déclenchée exclusivement par tag : elle
@@ -69,6 +69,10 @@
 - [x] Validate a CSV with the extracted release binary on Unix and Windows,
   using an in-job schema fixture available even when rebuilding an older tag,
   in addition to the `--version` and `--help` archive smoke tests.
+- [x] Corriger le smoke test de release : le fixture de schéma utilise le
+  `version_number` numérique requis, et la matrice macOS suit désormais
+  `ENABLE_MACOS` comme les builds ordinaires. Vérification : inspection du
+  workflow et test ciblé du validateur de schéma.
 - [x] Isoler l'adaptateur Flex pour exécuter le binaire contre un serveur HTTP
   local simulé : `SendRequest`, `GetStatement`, paramètres IBKR et archivage
   du CSV sont vérifiés sans compte ni token IBKR réel.
