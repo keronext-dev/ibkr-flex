@@ -152,6 +152,27 @@ pub fn validate_unique_flex_queries(configurations: &[CollectionConfiguration]) 
     Ok(())
 }
 
+/// Rejects two distinct portfolio UUIDs whose names differ only by case or
+/// surrounding whitespace. The UUID remains the technical identifier, while
+/// the name is a user-facing key that must be unambiguous for later Keronext
+/// registration and export workflows.
+pub fn validate_unique_portfolio_names(configurations: &[CollectionConfiguration]) -> Result<()> {
+    let mut names = BTreeMap::<String, (&str, &str)>::new();
+    for configuration in configurations {
+        let normalized = configuration.account.trim().to_lowercase();
+        if let Some((uuid, name)) =
+            names.insert(normalized, (&configuration.uuid, &configuration.account))
+            && uuid != configuration.uuid
+        {
+            return Err(format!(
+                "Duplicate portfolio name (case-insensitive): {} ({}) conflicts with {name} ({uuid}).",
+                configuration.account, configuration.uuid
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn index_by_uuid(
     configurations: &[CollectionConfiguration],
 ) -> Result<BTreeMap<String, &CollectionConfiguration>> {
@@ -311,7 +332,9 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
             entry.query_min_dates.insert(query.to_owned(), min_date);
         }
     }
-    Ok(configurations.into_values().collect())
+    let configurations = configurations.into_values().collect::<Vec<_>>();
+    validate_unique_portfolio_names(&configurations)?;
+    Ok(configurations)
 }
 
 pub fn export_collection_configurations(
@@ -529,5 +552,27 @@ mod tests {
             ..base.clone()
         };
         assert!(validate_unique_flex_queries(&[base, same_name]).is_err());
+    }
+
+    #[test]
+    fn rejects_portfolio_names_that_differ_only_by_case() {
+        let first = CollectionConfiguration {
+            uuid: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "one.csv".to_owned(),
+            account: "Accounting.CTO".to_owned(),
+            account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
+            flex_token: None,
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
+        };
+        let second = CollectionConfiguration {
+            uuid: "650e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "two.csv".to_owned(),
+            account: "  accounting.cto  ".to_owned(),
+            query_ids: BTreeMap::from([("trades".to_owned(), Some(20))]),
+            ..first.clone()
+        };
+
+        assert!(validate_unique_portfolio_names(&[first, second]).is_err());
     }
 }
