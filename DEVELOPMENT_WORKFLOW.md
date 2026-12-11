@@ -45,10 +45,9 @@ seulement la permission `contents: read`.
 ## Build macOS à la demande
 
 Le runner macOS reste `macos-15`. La variable de configuration GitHub Actions
-`ENABLE_MACOS`, si elle vaut exactement `true`, inclut macOS dans les PR vers
-`dev`, les pushes vers `main` et la nightly. Si elle est absente ou a une autre
-valeur, macOS est ignoré dans ces cas. Une PR vers `main` l'exécute toujours,
-quelle que soit cette variable.
+`ENABLE_MACOS`, si elle vaut exactement `true`, inclut macOS dans les PR, les
+pushes vers `main` et la nightly. Si elle est absente ou a une autre valeur,
+macOS est ignoré dans ces cas.
 
 Créer ou modifier la variable au niveau du dépôt dans **Settings → Secrets
 and variables → Actions → Variables** :
@@ -91,10 +90,9 @@ Le ruleset commun doit :
    réglages généraux du dépôt ;
 5. activer la suppression automatique des branches de PR fusionnées.
 
-Le complément ciblant uniquement `main` doit en plus exiger `Build / macOS
-ARM64`. Ainsi, l'absence volontaire de macOS ne bloque jamais une PR vers
-`dev`, tandis qu'une PR vers `main` ne peut être fusionnée sans build macOS.
-Les noms des checks restent stables.
+Ne pas exiger `Build / macOS ARM64` dans les rulesets tant que macOS demeure
+optionnel. Exécuter macOS avant une release par la variable `ENABLE_MACOS` ou
+un lancement manuel complet.
 
 Ces réglages GitHub, la création de `main` et le changement de branche par
 défaut nécessitent une action d'administrateur ; ils ne sont pas modifiables

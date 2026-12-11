@@ -32,9 +32,10 @@
 - [x] Séparer CI et build : `ci.yml` exécute formatage, Clippy, tests et
   contrôles DevSecOps sur PR et `main`; `build.yml` compile et smoke-teste les
   plateformes sur les mêmes événements et chaque nuit à 02:30 UTC si
-  `main` a changé depuis la dernière nightly réussie. macOS est obligatoire
-  vers `main` et pour les releases, configurable par `ENABLE_MACOS` ailleurs,
-  ou déclenchable manuellement seul. Les pushes de branches de travail sont
+  `main` a changé depuis la dernière nightly réussie. macOS est configurable
+  par `ENABLE_MACOS` pour les PR, les pushes et la nightly, ou déclenchable
+  manuellement seul ; il reste obligatoire pour les releases. Les pushes de
+  branches de travail sont
   supprimés pour éviter les doublons avec les PR.
 - [x] Ajouter une release en deux temps déclenchée exclusivement par tag : elle
   vérifie que le commit tagué est issu de `main`, valide et archive les

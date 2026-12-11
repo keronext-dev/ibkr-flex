@@ -93,7 +93,6 @@ jobs:
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$MACOS_ONLY" == "true" ]]; then
             selected="$macos"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$INCLUDE_MACOS" == "true" ]] || \
-               [[ "$EVENT_NAME" == "pull_request" && "$BASE_REF" == "main" ]] || \
                [[ "$EVENT_NAME" != "workflow_dispatch" && "$ENABLE_MACOS" == "true" ]]; then
             selected="$linux,$windows,$macos"
           else
