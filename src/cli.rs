@@ -2,7 +2,7 @@ use crate::{
     Result, collection_store,
     fetch::download_report,
     inventory::{Inventory, scan_query_directory},
-    validate::{validate_csv, validate_csv_bytes},
+    validate::{SchemaMode, validate_csv_bytes, validate_csv_with_mode},
     workspace_store,
 };
 use ibkr_flex_core::{
@@ -36,7 +36,7 @@ const FETCH_OPTIONS: &[&str] = &[
     "--passphrase-env",
 ];
 const LIST_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
-const VALIDATE_OPTIONS: &[&str] = &["--type", "--schema-dir"];
+const VALIDATE_OPTIONS: &[&str] = &["--type", "--schema-dir", "--schema-mode"];
 const INVENTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--schema-dir"];
 const INTERACTIVE_OPTIONS: &[&str] = &["--vault-file"];
 const CONFIG_IMPORT_OPTIONS: &[&str] = &[
@@ -451,6 +451,7 @@ fn parse_source_configuration(
     let mut query_ids = BTreeMap::new();
     let mut uuid = None;
     let mut token = None;
+    let mut query_min_dates = BTreeMap::new();
     for (row_index, row) in reader.records().enumerate() {
         let row =
             row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
@@ -512,6 +513,13 @@ fn parse_source_configuration(
                 token = Some(value.to_owned());
             }
         }
+        if let Some(position) = column("min_date") {
+            let value = row.get(position).unwrap_or("").trim();
+            if !value.is_empty() {
+                parse_min_date(value, &format!("{} row {}", path.display(), row_index + 2))?;
+                query_min_dates.insert(query.to_owned(), value.to_owned());
+            }
+        }
         if let Some(position) = column("is_flex_token") {
             let value = row.get(position).unwrap_or("").trim();
             if !value.is_empty() && !matches!(value, "yes" | "no") {
@@ -535,6 +543,7 @@ fn parse_source_configuration(
         source_filename,
         account: account.ok_or("Configuration CSV has no row.")?,
         account_type: account_type.ok_or("Configuration CSV has no row.")?,
+        query_min_dates,
         flex_token: token,
         query_ids,
     })
@@ -588,6 +597,7 @@ fn config_build(options: &[String]) -> Result<()> {
         let mut query_ids = BTreeMap::new();
         let mut supplied_uuid = None;
         let mut token = None;
+        let mut query_min_dates = BTreeMap::new();
         for (row_index, row) in reader.records().enumerate() {
             let row =
                 row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
@@ -646,6 +656,13 @@ fn config_build(options: &[String]) -> Result<()> {
                     token = Some(value.to_owned());
                 }
             }
+            if let Some(position) = column("min_date") {
+                let value = row.get(position).unwrap_or("").trim();
+                if !value.is_empty() {
+                    parse_min_date(value, &format!("{} row {}", path.display(), row_index + 2))?;
+                    query_min_dates.insert(query.to_owned(), value.to_owned());
+                }
+            }
         }
         let configuration = known.get(&filename).cloned().unwrap_or_else(|| {
             ibkr_flex_core::CollectionConfiguration {
@@ -653,6 +670,7 @@ fn config_build(options: &[String]) -> Result<()> {
                 source_filename: filename.clone(),
                 account: account.unwrap_or_default(),
                 account_type: account_type.unwrap_or_default(),
+                query_min_dates,
                 flex_token: token,
                 query_ids,
             }
@@ -863,8 +881,15 @@ async fn interactive(args: &[String]) -> Result<()> {
                     .map_err(|_| "Incorrect password or unreadable vault.".to_owned())?;
                 let configurations = collection_store::load_metadata(&vault, &passphrase)?;
                 let (strategy, rules) = workspace_store::load_rules(&vault, &passphrase)?;
-                download_missing_months_interactive(&credentials, &configurations, strategy, &rules)
-                    .await?
+                download_missing_months_interactive(
+                    &vault,
+                    &passphrase,
+                    &credentials,
+                    &configurations,
+                    strategy,
+                    &rules,
+                )
+                .await?
             }
             1 => interactive_import_directory(&vault, &passphrase)?,
             2 => interactive_export(&vault, &passphrase)?,
@@ -959,6 +984,8 @@ fn interactive_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
 }
 
 async fn download_missing_months_interactive<C: CredentialStore>(
+    vault: &EncryptedVault,
+    passphrase: &str,
     credentials: &C,
     configurations: &[ibkr_flex_core::CollectionConfiguration],
     strategy: ibkr_flex_core::WorkspaceResolutionStrategy,
@@ -993,10 +1020,41 @@ async fn download_missing_months_interactive<C: CredentialStore>(
         }
         let destinations =
             ibkr_flex_core::resolve_workspaces(rules, &configuration.source_filename, strategy)?;
+        let query_periods = query_types
+            .iter()
+            .map(|query_type| {
+                let min_date = configuration
+                    .query_min_dates
+                    .get(query_type)
+                    .map(|value| {
+                        parse_min_date(
+                            value,
+                            &format!(
+                                "Stored configuration for {}/{}",
+                                configuration.account, query_type
+                            ),
+                        )
+                    })
+                    .transpose()?;
+                Ok((query_type.clone(), monthly_download_periods(min_date)))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         println!(
-            "Portfolio: {}\nFlex Queries: {}\nWorkspaces:",
+            "Portfolio: {}\nFlex Queries: {}\nMinimum download dates:\n{}\nWorkspaces:",
             configuration.account,
-            query_types.join(", ")
+            query_types.join(", "),
+            query_types
+                .iter()
+                .map(|query_type| format!(
+                    "- {query_type}: {}",
+                    configuration
+                        .query_min_dates
+                        .get(query_type)
+                        .map(String::as_str)
+                        .unwrap_or("not configured")
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
         );
         if destinations.is_empty() {
             println!("- <none>");
@@ -1016,17 +1074,22 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                 report_directory.display()
             );
         }
-        let mut preview_period = last_complete_month();
-        let expected_reports = 12 * query_types.len() * destinations.len();
+        if query_periods.values().all(Vec::is_empty) {
+            println!("No closed month is eligible under the configured minimum date.");
+            continue;
+        }
+        let mut expected_reports = 0usize;
         let mut missing_report_destinations = 0usize;
         let mut missing_by_query_and_workspace = BTreeMap::<(String, String), Vec<String>>::new();
-        for _ in 0..12 {
-            let month = format!(
-                "{:04}{:02}",
-                preview_period.start.year(),
-                preview_period.start.month()
-            );
-            for query_type in &query_types {
+        for query_type in &query_types {
+            let periods = &query_periods[query_type];
+            expected_reports += periods.len() * destinations.len();
+            for preview_period in periods {
+                let month = format!(
+                    "{:04}{:02}",
+                    preview_period.start.year(),
+                    preview_period.start.month()
+                );
                 let missing_workspaces = destinations
                     .iter()
                     .filter(|rule| {
@@ -1049,130 +1112,125 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                     }
                 }
             }
-            let previous = preview_period
-                .start
-                .yesterday()
-                .expect("month has predecessor")
-                .first_of_month();
-            preview_period = DateRange {
-                start: previous,
-                end: previous.last_of_month(),
-                filename: String::new(),
-            };
-        }
-        let available_reports = expected_reports.saturating_sub(missing_report_destinations);
-        println!(
-            "Inventory before download (last 12 closed months): {available_reports} valid report/month file(s) found, {missing_report_destinations} missing."
-        );
-        if missing_report_destinations == 0 {
-            println!("Nothing needs to be downloaded for this portfolio.");
-        } else {
+            let available_reports = expected_reports.saturating_sub(missing_report_destinations);
             println!(
-                "Missing reports ({missing_report_destinations}), by Flex Query and workspace:"
+                "Inventory before download (eligible closed months, up to 12): {available_reports} valid report/month file(s) found, {missing_report_destinations} missing."
             );
-            for ((query_type, workspace), months) in &missing_by_query_and_workspace {
-                let query_id = configuration
-                    .query_ids
-                    .get(query_type)
-                    .expect("inventory query type comes from configuration");
+            if missing_report_destinations == 0 {
+                println!("Nothing needs to be downloaded for this portfolio.");
+            } else {
                 println!(
-                    "- {} (Flex Query {}) / {workspace}: {} month(s): {}",
-                    format_query_type(query_type),
-                    query_id
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "not configured".to_owned()),
-                    months.len(),
-                    months.join(", ")
+                    "Missing reports ({missing_report_destinations}), by Flex Query and workspace:"
                 );
+                for ((query_type, workspace), months) in &missing_by_query_and_workspace {
+                    let query_id = configuration
+                        .query_ids
+                        .get(query_type)
+                        .expect("inventory query type comes from configuration");
+                    println!(
+                        "- {} (Flex Query {}) / {workspace}: {} month(s): {}",
+                        format_query_type(query_type),
+                        query_id
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "not configured".to_owned()),
+                        months.len(),
+                        months.join(", ")
+                    );
+                }
             }
-        }
-        let token = match flex_token(credentials, configuration) {
-            Ok(token) => token,
-            Err(_) => {
-                eprintln!(
-                    "WARNING No Flex token is registered; skipping this portfolio without offering GO."
-                );
-                continue;
+            let token = match flex_token(credentials, configuration) {
+                Ok(token) => token,
+                Err(_) => {
+                    eprintln!(
+                        "WARNING No Flex token is registered; skipping this portfolio without offering GO."
+                    );
+                    continue;
+                }
+            };
+            match choose(
+                "Action",
+                &["GO".to_owned(), "SKIP".to_owned(), "QUIT".to_owned()],
+            )? {
+                0 => {}
+                1 => continue,
+                2 => break,
+                _ => unreachable!(),
             }
-        };
-        match choose(
-            "Action",
-            &["GO".to_owned(), "SKIP".to_owned(), "QUIT".to_owned()],
-        )? {
-            0 => {}
-            1 => continue,
-            2 => break,
-            _ => unreachable!(),
-        }
-        let mut period = last_complete_month();
-        for _ in 0..12 {
-            let month = format!("{:04}{:02}", period.start.year(), period.start.month());
-            for (query_type, query_id) in configuration
-                .query_ids
-                .iter()
-                .filter(|(query_type, _)| query_types.contains(query_type))
-            {
-                let Some(query_id) = query_id else {
+            for query_type in &query_types {
+                let Some(query_id) = configuration.query_ids.get(query_type).copied().flatten()
+                else {
                     eprintln!(
                         "WARNING {} has no Flex Query ID; {query_type} cannot be downloaded.",
                         configuration.account
                     );
                     continue;
                 };
-                if destinations.iter().all(|rule| {
-                    inventory.available.contains(&crate::inventory::MonthlyKey {
-                        workspace: rule.workspace.clone(),
-                        portfolio: configuration.account.clone(),
-                        query_type: query_type.clone(),
-                        month: month.clone(),
-                    })
-                }) {
-                    continue;
-                }
-                loop {
-                    if request_sent {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+                'query_months: for period in &query_periods[query_type] {
+                    let month = format!("{:04}{:02}", period.start.year(), period.start.month());
+                    if destinations.iter().all(|rule| {
+                        inventory.available.contains(&crate::inventory::MonthlyKey {
+                            workspace: rule.workspace.clone(),
+                            portfolio: configuration.account.clone(),
+                            query_type: query_type.clone(),
+                            month: month.clone(),
+                        })
+                    }) {
+                        continue;
                     }
-                    request_sent = true;
-                    match download_and_distribute(
-                        query_type,
-                        query_id.to_string(),
-                        token.clone(),
-                        destinations.clone(),
-                        &configuration.account,
-                        &period,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            inventory = workspace_inventory(configurations, strategy, rules)?;
-                            break;
+                    loop {
+                        if request_sent {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
                         }
-                        Err(error) => {
-                            eprintln!("{query_type} {month}: {error}");
-                            if !confirm("Retry this portfolio after an error?", false)? {
-                                continue 'portfolios;
+                        request_sent = true;
+                        match download_and_distribute(
+                            query_type,
+                            query_id.to_string(),
+                            token.clone(),
+                            destinations.clone(),
+                            &configuration.account,
+                            period,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                inventory = workspace_inventory(configurations, strategy, rules)?;
+                                break;
                             }
-                            let seconds = prompt("Wait how many seconds before retry")?
-                                .parse::<u64>()
-                                .map_err(|_| {
-                                    "Wait time must be a whole number of seconds.".to_owned()
-                                })?;
-                            tokio::time::sleep(Duration::from_secs(seconds)).await;
+                            Err(error) => {
+                                if is_statement_unavailable(&error) {
+                                    let updated_min_date =
+                                        min_date_after_unavailable_statement(period);
+                                    if collection_store::advance_query_min_date(
+                                        vault,
+                                        passphrase,
+                                        &configuration.uuid,
+                                        query_type,
+                                        &updated_min_date,
+                                    )? {
+                                        eprintln!(
+                                            "INFO {query_type} {month}: the Store minimum download date was advanced to {updated_min_date}."
+                                        );
+                                    }
+                                    eprintln!(
+                                        "INFO {query_type} {month}: IBKR reports no statement; older months for this Flex Query will be skipped."
+                                    );
+                                    break 'query_months;
+                                }
+                                eprintln!("{query_type} {month}: {error}");
+                                if !confirm("Retry this portfolio after an error?", false)? {
+                                    continue 'portfolios;
+                                }
+                                let seconds = prompt("Wait how many seconds before retry")?
+                                    .parse::<u64>()
+                                    .map_err(|_| {
+                                        "Wait time must be a whole number of seconds.".to_owned()
+                                    })?;
+                                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                            }
                         }
                     }
                 }
             }
-            let previous = period
-                .start
-                .yesterday()
-                .expect("month has predecessor")
-                .first_of_month();
-            period = DateRange {
-                start: previous,
-                end: previous.last_of_month(),
-                filename: String::new(),
-            };
         }
     }
     inventory = workspace_inventory(configurations, strategy, rules)?;
@@ -1187,6 +1245,10 @@ async fn download_missing_months_interactive<C: CredentialStore>(
         eprintln!("WARNING {warning}");
     }
     Ok(())
+}
+
+fn is_statement_unavailable(error: &str) -> bool {
+    error.trim() == "IBKR SendRequest : Statement is not available."
 }
 
 fn configured_query_types(
@@ -1590,17 +1652,20 @@ async fn download_and_distribute(
         return Ok(());
     }
     let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
-    if let Err(error) = validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
-        let saved = pending
-            .iter()
-            .map(|(workspace, destination)| {
-                format!(
-                    "{workspace}: {}",
-                    save_rejected_csv_in_workspace(destination, &csv, &error)
-                )
-            })
-            .collect::<Vec<_>>();
-        return Err(saved.join("; "));
+    match validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
+        Ok(result) => warn_if_schema_is_outdated(query_type, &result),
+        Err(error) => {
+            let saved = pending
+                .iter()
+                .map(|(workspace, destination)| {
+                    format!(
+                        "{workspace}: {}",
+                        save_rejected_csv_in_workspace(destination, &csv, &error)
+                    )
+                })
+                .collect::<Vec<_>>();
+            return Err(saved.join("; "));
+        }
     }
     let mut failures = Vec::new();
     for (workspace, destination) in pending {
@@ -1705,8 +1770,9 @@ async fn download_and_archive(
         return Ok(false);
     }
     let csv = download_report(&token, &query_id, date_range.start, date_range.end).await?;
-    if let Err(error) = validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
-        return Err(save_rejected_csv_in_workspace(&destination, &csv, &error));
+    match validate_csv_bytes(csv.as_bytes(), Path::new("schemas/flex"), query_type) {
+        Ok(result) => warn_if_schema_is_outdated(query_type, &result),
+        Err(error) => return Err(save_rejected_csv_in_workspace(&destination, &csv, &error)),
     }
     fs::create_dir_all(destination.parent().expect("file has parent"))
         .map_err(|error| error.to_string())?;
@@ -1735,6 +1801,21 @@ fn archive_destination(
         date_range.end.strftime("%Y%m%d"),
     ));
     root
+}
+
+fn warn_if_schema_is_outdated(query_type: &str, result: &crate::ValidationResult) {
+    if !result.unknown_columns.is_empty() {
+        eprintln!(
+            "WARNING: downloaded {query_type} report contains unknown columns accepted in compatible mode: {}.",
+            result.unknown_columns.join(", ")
+        );
+    }
+    if result.schema_version != result.recommended_schema_version {
+        eprintln!(
+            "WARNING: downloaded {query_type} report matches schema v{}; v{} is the latest available version. Consider recreating the IBKR Flex Query.",
+            result.schema_version, result.recommended_schema_version
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1880,18 +1961,34 @@ fn validate(args: &[String]) -> Result<()> {
     let schema_dir = option(args, "--schema-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("schemas/flex"));
-    let result = validate_csv(Path::new(file), &schema_dir, query_type)?;
+    let mode = option(args, "--schema-mode")
+        .map(SchemaMode::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let result = validate_csv_with_mode(Path::new(file), &schema_dir, query_type, mode)?;
 
     if !result.strict_columns {
         println!("WARNING: schema has no strict columns; only the section is validated.");
+    }
+    if !result.unknown_columns.is_empty() {
+        eprintln!(
+            "WARNING: unknown columns accepted in compatible mode: {}.",
+            result.unknown_columns.join(", ")
+        );
     }
     if result.data_rows == 0 {
         eprintln!("WARNING: report contains no data rows.");
     }
     println!(
-        "Validation succeeded: {file} (schema v{})",
-        result.schema_version
+        "Validation succeeded: {file} (detected schema v{}, latest v{})",
+        result.schema_version, result.recommended_schema_version
     );
+    if result.schema_version != result.recommended_schema_version {
+        eprintln!(
+            "WARNING: this report uses schema v{}; v{} is the latest available version. Consider recreating the IBKR Flex Query for future downloads.",
+            result.schema_version, result.recommended_schema_version
+        );
+    }
     Ok(())
 }
 
@@ -2120,6 +2217,51 @@ fn parse_day(value: &str, option_name: &str) -> Result<Date> {
         .map_err(|_| format!("{option_name} must be YYYY-MM-DD."))
 }
 
+fn parse_min_date(value: &str, context: &str) -> Result<Date> {
+    if value.len() != 8 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("{context}: min_date must be YYYYMMDD."));
+    }
+    let date = format!("{}-{}-{}", &value[..4], &value[4..6], &value[6..8]);
+    date.parse::<Date>()
+        .map_err(|_| format!("{context}: min_date must be a valid YYYYMMDD date."))
+}
+
+/// Returns at most the last twelve closed months. A configured minimum date
+/// excludes a month only when that month's last calendar day is earlier.
+fn monthly_download_periods(min_date: Option<Date>) -> Vec<DateRange> {
+    let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
+    monthly_download_periods_for(today, min_date)
+}
+
+fn monthly_download_periods_for(today: Date, min_date: Option<Date>) -> Vec<DateRange> {
+    let mut period = last_complete_month_for(today);
+    let mut periods = Vec::with_capacity(12);
+    for _ in 0..12 {
+        if min_date.is_some_and(|minimum| period.end < minimum) {
+            break;
+        }
+        periods.push(period.clone());
+        let previous = period
+            .start
+            .yesterday()
+            .expect("month has predecessor")
+            .first_of_month();
+        period = DateRange {
+            start: previous,
+            end: previous.last_of_month(),
+            filename: String::new(),
+        };
+    }
+    periods
+}
+
+/// A missing statement means that this monthly period and older ones must not
+/// be requested again. The next month's first day is the inclusive bound.
+fn min_date_after_unavailable_statement(period: &DateRange) -> String {
+    let next = period.end.tomorrow().expect("month end has a successor");
+    format!("{:04}{:02}{:02}", next.year(), next.month(), next.day())
+}
+
 fn last_complete_month() -> DateRange {
     let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
     last_complete_month_for(today)
@@ -2169,6 +2311,37 @@ mod tests {
                 filename: "2025-12.csv".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn minimum_date_limits_months_without_excluding_its_own_month() {
+        let minimum = parse_min_date("20260115", "test").unwrap();
+        let periods =
+            monthly_download_periods_for("2027-01-15".parse::<Date>().unwrap(), Some(minimum));
+        assert_eq!(periods.len(), 12);
+        assert_eq!(periods.last().unwrap().start, "2026-01-01".parse().unwrap());
+
+        let minimum = parse_min_date("20260201", "test").unwrap();
+        let periods =
+            monthly_download_periods_for("2027-01-15".parse::<Date>().unwrap(), Some(minimum));
+        assert_eq!(periods.len(), 11);
+        assert_eq!(periods.last().unwrap().start, "2026-02-01".parse().unwrap());
+    }
+
+    #[test]
+    fn rejects_an_invalid_configured_minimum_date() {
+        assert!(parse_min_date("20260230", "test").is_err());
+        assert!(parse_min_date("2026-02-01", "test").is_err());
+    }
+
+    #[test]
+    fn unavailable_statement_advances_the_minimum_to_the_next_month() {
+        let period = DateRange {
+            start: "2026-10-01".parse().unwrap(),
+            end: "2026-10-31".parse().unwrap(),
+            filename: String::new(),
+        };
+        assert_eq!(min_date_after_unavailable_statement(&period), "20261101");
     }
 
     #[test]
@@ -2239,6 +2412,17 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_the_ibkr_no_statement_response() {
+        assert!(is_statement_unavailable(
+            "IBKR SendRequest : Statement is not available."
+        ));
+        assert!(!is_statement_unavailable(
+            "IBKR SendRequest : Server is unavailable."
+        ));
+        assert!(!is_statement_unavailable("Statement is not available."));
+    }
+
+    #[test]
     fn completing_tokens_without_configurations_does_not_rewrite_the_vault() {
         let path = std::env::temp_dir().join(format!(
             "ibkr-flex-empty-store-{}-{}",
@@ -2278,6 +2462,7 @@ mod tests {
             source_filename: "perso-ptf.csv".to_owned(),
             account: "perso-ptf".to_owned(),
             account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
             flex_token: Some("old-token".to_owned()),
             query_ids: BTreeMap::from([("cash".to_owned(), Some(42))]),
         }];
@@ -2353,10 +2538,17 @@ mod tests {
         unsafe { std::env::set_var("TEST_SYNC_PASSPHRASE", "passphrase") };
         fs::write(
             directory.join("a.csv"),
-            "portfolio;portfolio_type;flex_query;api_key\na;live;cash;1\n",
+            "portfolio;portfolio_type;flex_query;api_key;min_date\na;live;cash;1;20260115\n",
         )
         .unwrap();
         config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
+        assert_eq!(
+            collection_store::load(&vault, "passphrase").unwrap()[0]
+                .query_min_dates
+                .get("cash")
+                .map(String::as_str),
+            Some("20260115")
+        );
         fs::remove_file(directory.join("a.csv")).unwrap();
         fs::write(
             directory.join("b.csv"),
@@ -2378,6 +2570,7 @@ mod tests {
             source_filename: "demo.csv".to_owned(),
             account: "Demo".to_owned(),
             account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
             flex_token: None,
             query_ids: BTreeMap::from([("cash".to_owned(), Some(42))]),
         };

@@ -692,9 +692,7 @@ fn binary_validates_a_report_and_reports_schema_errors() {
     fs::write(
         cash_schema_directory.join("v1.json"),
         r#"{
-  "date_start": "2000-01-01",
-  "date_end": null,
-  "version_number": "test-v1",
+  "version_number": "1",
   "sections": [],
   "columns": ["ClientAccountID", "Amount"]
 }"#,
@@ -743,7 +741,7 @@ fn binary_validates_a_report_and_reports_schema_errors() {
     assert!(
         String::from_utf8(invalid.stderr)
             .expect("invalid validation stderr UTF-8")
-            .starts_with("Error: CSV header does not match the schema:")
+            .starts_with("Error: CSV header does not match any known schema version:")
     );
 
     fs::remove_dir_all(&directory).expect("remove temporary directory");

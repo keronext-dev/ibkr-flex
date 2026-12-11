@@ -1,106 +1,181 @@
 use crate::{
     Result,
-    schema::{report_end_from_filename, schema_for_report},
+    schema::{Schema, has_duplicates, recommended_schema, schemas_for_query},
 };
-use jiff::{Timestamp, tz::TimeZone};
 use std::{fs, path::Path};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SchemaMode {
+    Strict,
+    #[default]
+    Compatible,
+}
+
+impl SchemaMode {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "strict" => Ok(Self::Strict),
+            "compatible" => Ok(Self::Compatible),
+            _ => Err("--schema-mode must be strict or compatible.".to_owned()),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct ValidationResult {
     pub schema_version: String,
+    pub recommended_schema_version: String,
     pub data_rows: usize,
     pub strict_columns: bool,
+    /// Index in the CSV header for each schema column, in schema order.
+    pub column_mapping: Vec<usize>,
+    /// CSV columns accepted only in compatible mode.
+    pub unknown_columns: Vec<String>,
 }
 
+/// Validates content without deriving a schema version from the filename or
+/// accounting period. Existing filenames are left untouched.
 pub fn validate_csv(file: &Path, schema_dir: &Path, query_type: &str) -> Result<ValidationResult> {
-    // Le nom du fichier indique la période couverte par le rapport, mais la
-    // version du schéma dépend de la date à laquelle il est traité.
-    let _ = report_end_from_filename(file)?;
-    validate_csv_content(file, schema_dir, query_type)
+    validate_csv_with_mode(file, schema_dir, query_type, SchemaMode::Compatible)
 }
 
-/// Validates CSV contents independently from the filename. Workspace inventory
-/// uses this after it has recognized the reporting month from a user filename.
+pub fn validate_csv_with_mode(
+    file: &Path,
+    schema_dir: &Path,
+    query_type: &str,
+    mode: SchemaMode,
+) -> Result<ValidationResult> {
+    validate_csv_content_with_mode(file, schema_dir, query_type, mode)
+}
+
 pub fn validate_csv_content(
     file: &Path,
     schema_dir: &Path,
     query_type: &str,
 ) -> Result<ValidationResult> {
-    let content = fs::read(file).map_err(|error| error.to_string())?;
-    validate_csv_bytes(&content, schema_dir, query_type)
+    validate_csv_content_with_mode(file, schema_dir, query_type, SchemaMode::Compatible)
 }
 
-/// Validates report bytes before they are persisted by a downloader.
+pub fn validate_csv_content_with_mode(
+    file: &Path,
+    schema_dir: &Path,
+    query_type: &str,
+    mode: SchemaMode,
+) -> Result<ValidationResult> {
+    let content = fs::read(file).map_err(|error| error.to_string())?;
+    validate_csv_bytes_with_mode(&content, schema_dir, query_type, mode)
+}
+
 pub fn validate_csv_bytes(
     content: &[u8],
     schema_dir: &Path,
     query_type: &str,
 ) -> Result<ValidationResult> {
-    let processing_date = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
-    let schema = schema_for_report(schema_dir, query_type, processing_date)?;
+    validate_csv_bytes_with_mode(content, schema_dir, query_type, SchemaMode::Compatible)
+}
+
+pub fn validate_csv_bytes_with_mode(
+    content: &[u8],
+    schema_dir: &Path,
+    query_type: &str,
+    mode: SchemaMode,
+) -> Result<ValidationResult> {
+    let schemas = schemas_for_query(schema_dir, query_type)?;
+    let recommended = recommended_schema(schema_dir, query_type)?;
+    let flat_report = schemas.iter().all(|schema| schema.sections.is_empty());
+    if !flat_report && schemas.iter().any(|schema| schema.sections.is_empty()) {
+        return Err(format!(
+            "Schemas for {query_type} disagree on report structure."
+        ));
+    }
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
         .from_reader(content);
-    let mut header: Option<Vec<String>> = None;
+    let mut schema: Option<&Schema> = None;
+    let mut header_seen = false;
     let mut data_rows = 0usize;
     let mut section_found = false;
-    let flat_report = schema.sections.is_empty();
-    let strict_columns = !schema.columns.is_empty();
+    let mut column_mapping = Vec::new();
+    let mut unknown_columns = Vec::new();
 
     for (record_index, record) in reader.records().enumerate() {
         let record = record.map_err(|error| format!("Invalid CSV: {error}"))?;
-        if flat_report {
-            if record_index == 0 {
-                header = Some(
-                    record
-                        .iter()
-                        .enumerate()
-                        .map(|(index, value)| {
-                            if index == 0 {
-                                value.trim_start_matches('\u{feff}').to_owned()
-                            } else {
-                                value.to_owned()
-                            }
-                        })
-                        .collect(),
-                );
-                if strict_columns && header.as_deref() != Some(schema.columns.as_slice()) {
-                    return Err(header_mismatch_error(&schema.columns, header.as_deref()));
-                }
+        let header = if flat_report && record_index == 0 {
+            Some(normalize_header(record.iter().collect()))
+        } else if !flat_report {
+            let section = record
+                .get(0)
+                .unwrap_or("")
+                .trim_start_matches('\u{feff}')
+                .to_ascii_lowercase();
+            if schemas.iter().any(|candidate| {
+                candidate
+                    .sections
+                    .iter()
+                    .any(|expected| section.contains(&expected.to_ascii_lowercase()))
+            }) {
+                section_found = true;
+                (record.get(1) == Some("Header"))
+                    .then(|| normalize_header(record.iter().skip(2).collect()))
             } else {
-                if strict_columns && record.len() != schema.columns.len() {
-                    return Err(format!(
-                        "CSV data row {} has {} columns; the header requires {}.",
-                        record_index + 1,
-                        record.len(),
-                        schema.columns.len()
-                    ));
-                }
-                data_rows += 1;
+                None
             }
+        } else {
+            None
+        };
+
+        if let Some(header) = header {
+            if header_seen {
+                continue;
+            }
+            if has_duplicates(&header) {
+                return Err("CSV header contains duplicate column names.".to_owned());
+            }
+            schema = schemas
+                .iter()
+                .rev()
+                .find(|candidate| schema_matches_header(candidate, &header, mode));
+            if schema.is_none() {
+                return Err(header_mismatch_error(&recommended.columns, &header));
+            }
+            let selected = schema.expect("schema was selected");
+            column_mapping = selected
+                .columns
+                .iter()
+                .map(|column| {
+                    header
+                        .iter()
+                        .position(|actual| actual == column)
+                        .expect("matched schema column")
+                })
+                .collect();
+            if mode == SchemaMode::Compatible {
+                unknown_columns = header
+                    .iter()
+                    .filter(|column| !selected.columns.contains(*column))
+                    .cloned()
+                    .collect();
+            }
+            header_seen = true;
             continue;
         }
 
-        let section = record
-            .get(0)
-            .unwrap_or("")
-            .trim_start_matches('\u{feff}')
-            .to_ascii_lowercase();
-        if !schema
-            .sections
-            .iter()
-            .any(|expected| section.contains(&expected.to_ascii_lowercase()))
-        {
-            continue;
-        }
-        section_found = true;
-        match record.get(1) {
-            Some("Header") if header.is_none() => {
-                header = Some(record.iter().skip(2).map(ToOwned::to_owned).collect())
+        if flat_report && record_index > 0 {
+            let schema = schema.as_ref().ok_or("CSV header is missing.")?;
+            if !schema.columns.is_empty()
+                && record.len() != header_len(&column_mapping, &unknown_columns)
+            {
+                return Err(format!(
+                    "CSV data row {} has {} columns; the header requires {}.",
+                    record_index + 1,
+                    record.len(),
+                    header_len(&column_mapping, &unknown_columns)
+                ));
             }
-            Some("Data") => data_rows += 1,
-            _ => {}
+            data_rows += 1;
+        } else if !flat_report && record.get(1) == Some("Data") {
+            data_rows += 1;
         }
     }
 
@@ -109,19 +184,44 @@ pub fn validate_csv_bytes(
             "The CSV does not match the {query_type} schema: expected section is missing."
         ));
     }
-    if strict_columns && header.as_deref() != Some(schema.columns.as_slice()) {
-        return Err(header_mismatch_error(&schema.columns, header.as_deref()));
-    }
-
+    let schema = schema
+        .ok_or_else(|| format!("The CSV does not match any known {query_type} schema version."))?;
     Ok(ValidationResult {
-        schema_version: schema.version_number,
+        schema_version: schema.version_number.clone(),
+        recommended_schema_version: recommended.version_number,
         data_rows,
-        strict_columns,
+        strict_columns: !schema.columns.is_empty(),
+        column_mapping,
+        unknown_columns,
     })
 }
 
-fn header_mismatch_error(expected: &[String], actual: Option<&[String]>) -> String {
-    let actual = actual.unwrap_or_default();
+fn schema_matches_header(schema: &Schema, header: &[String], mode: SchemaMode) -> bool {
+    match mode {
+        SchemaMode::Strict => schema.columns == header,
+        SchemaMode::Compatible => schema.columns.iter().all(|column| header.contains(column)),
+    }
+}
+
+fn header_len(column_mapping: &[usize], unknown_columns: &[String]) -> usize {
+    column_mapping.len() + unknown_columns.len()
+}
+
+fn normalize_header(values: Vec<&str>) -> Vec<String> {
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(index, value)| {
+            if index == 0 {
+                value.trim_start_matches('\u{feff}').to_owned()
+            } else {
+                value.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn header_mismatch_error(expected: &[String], actual: &[String]) -> String {
     let first_difference = expected
         .iter()
         .zip(actual.iter())
@@ -136,7 +236,7 @@ fn header_mismatch_error(expected: &[String], actual: Option<&[String]>) -> Stri
         .map(String::as_str)
         .unwrap_or("<missing>");
     format!(
-        "CSV header does not match the schema: expected {} columns, found {}; column {} expected '{expected_column}' but found '{actual_column}'.",
+        "CSV header does not match any known schema version: recommended version expects {} columns, found {}; column {} expected '{expected_column}' but found '{actual_column}'.",
         expected.len(),
         actual.len(),
         first_difference + 1
@@ -146,26 +246,143 @@ fn header_mismatch_error(expected: &[String], actual: Option<&[String]>) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn schema_directory() -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "ibkr-flex-schema-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("current time")
+                .as_nanos()
+        ));
+        let cash = directory.join("cash");
+        fs::create_dir_all(&cash).expect("create schema directory");
+        fs::write(
+            cash.join("v1.json"),
+            r#"{"version_number":"1","sections":[],"columns":["A","B"]}"#,
+        )
+        .expect("write v1");
+        fs::write(
+            cash.join("v2.json"),
+            r#"{"version_number":"2","sections":[],"columns":["A","DividendType","B"]}"#,
+        )
+        .expect("write v2");
+        fs::write(
+            cash.join("v10.json"),
+            r#"{"version_number":"10","sections":[],"columns":["A","Latest"]}"#,
+        )
+        .expect("write v10");
+        directory
+    }
 
     #[test]
-    fn distinguishes_header_and_data_row_column_errors() {
-        let schema_dir = Path::new("schemas/flex");
-        let header_error =
-            validate_csv_bytes(b"ClientAccountID,Wrong\n", schema_dir, "cash").unwrap_err();
-        assert!(header_error.contains("CSV header does not match the schema"));
-        assert!(header_error.contains("expected 45 columns, found 2"));
-        assert!(header_error.contains("column 2 expected 'AccountAlias' but found 'Wrong'"));
+    fn accepts_cash_v1_and_v2_and_detects_their_versions() {
+        let directory = schema_directory();
+        let v1 = validate_csv_bytes(b"A,B\n1,2\n", &directory, "cash").unwrap();
+        let v2 =
+            validate_csv_bytes(b"A,DividendType,B\n1,ordinary,2\n", &directory, "cash").unwrap();
+        assert_eq!(v1.schema_version, "1");
+        assert_eq!(v2.schema_version, "2");
+        assert_eq!(v1.recommended_schema_version, "10");
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
+    }
 
-        let schema = schema_for_report(
-            schema_dir,
+    #[test]
+    fn uses_numeric_highest_schema_version_and_rejects_invalid_headers() {
+        let directory = schema_directory();
+        let latest = recommended_schema(&directory, "cash").unwrap();
+        assert_eq!(latest.version_number, "10");
+        assert!(
+            validate_csv_bytes(b"A,Unknown\n1,2\n", &directory, "cash")
+                .unwrap_err()
+                .contains("does not match any known schema version")
+        );
+        assert_eq!(
+            validate_csv_bytes(b"A,A\n1,2\n", &directory, "cash").unwrap_err(),
+            "CSV header contains duplicate column names."
+        );
+        assert!(
+            validate_csv_bytes(b"A,B\n1\n", &directory, "cash")
+                .unwrap_err()
+                .contains("CSV data row 2 has 1 columns; the header requires 2.")
+        );
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
+    }
+
+    #[test]
+    fn compatible_mode_selects_the_latest_matching_schema_and_maps_by_name() {
+        let directory = schema_directory();
+        let result = validate_csv_bytes_with_mode(
+            b"Latest,A,Future\nnew,1,extra\n",
+            &directory,
             "cash",
-            Timestamp::now().to_zoned_datetime(TimeZone::UTC).date(),
+            SchemaMode::Compatible,
         )
         .unwrap();
-        let csv = format!("{}\nonly-one-value\n", schema.columns.join(","));
-        assert_eq!(
-            validate_csv_bytes(csv.as_bytes(), schema_dir, "cash").unwrap_err(),
-            "CSV data row 2 has 1 columns; the header requires 45."
+        assert_eq!(result.schema_version, "10");
+        assert_eq!(result.column_mapping, vec![1, 0]);
+        assert_eq!(result.unknown_columns, ["Future"]);
+        assert!(
+            validate_csv_bytes_with_mode(
+                b"Latest,A,Future\nnew,1,extra\n",
+                &directory,
+                "cash",
+                SchemaMode::Strict,
+            )
+            .is_err()
         );
+
+        let reordered = validate_csv_bytes_with_mode(
+            b"B,A,Future\n2,1,extra\n",
+            &directory,
+            "cash",
+            SchemaMode::Compatible,
+        )
+        .unwrap();
+        assert_eq!(reordered.schema_version, "1");
+        assert_eq!(reordered.column_mapping, vec![1, 0]);
+        assert_eq!(reordered.unknown_columns, ["Future"]);
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
+    }
+
+    #[test]
+    fn compatible_mode_keeps_the_actual_header_width_check() {
+        let directory = schema_directory();
+        assert!(
+            validate_csv_bytes_with_mode(
+                b"A,B,Future\n1,2\n",
+                &directory,
+                "cash",
+                SchemaMode::Compatible,
+            )
+            .unwrap_err()
+            .contains("header requires 3")
+        );
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
+    }
+
+    #[test]
+    fn schema_version_is_independent_from_the_report_filename() {
+        let directory = schema_directory();
+        let first = directory.join("old-name.csv");
+        let second = directory.join("flex.100000001.Cash.20200101.20200131.csv");
+        fs::write(&first, "A,B\n1,2\n").unwrap();
+        fs::write(&second, "A,B\n1,2\n").unwrap();
+        assert_eq!(
+            validate_csv(&first, &directory, "cash")
+                .unwrap()
+                .schema_version,
+            "1"
+        );
+        assert_eq!(
+            validate_csv(&second, &directory, "cash")
+                .unwrap()
+                .schema_version,
+            "1"
+        );
+        assert_eq!(fs::read_to_string(&first).unwrap(), "A,B\n1,2\n");
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
     }
 }
