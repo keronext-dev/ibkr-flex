@@ -2,7 +2,7 @@ use crate::{
     Result, collection_store,
     fetch::download_report,
     inventory::{Inventory, scan_query_directory},
-    validate::{validate_csv, validate_csv_bytes},
+    validate::{SchemaMode, validate_csv_bytes, validate_csv_with_mode},
     workspace_store,
 };
 use ibkr_flex_core::{
@@ -36,7 +36,7 @@ const FETCH_OPTIONS: &[&str] = &[
     "--passphrase-env",
 ];
 const LIST_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
-const VALIDATE_OPTIONS: &[&str] = &["--type", "--schema-dir"];
+const VALIDATE_OPTIONS: &[&str] = &["--type", "--schema-dir", "--schema-mode"];
 const INVENTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--schema-dir"];
 const INTERACTIVE_OPTIONS: &[&str] = &["--vault-file"];
 const CONFIG_IMPORT_OPTIONS: &[&str] = &[
@@ -1804,6 +1804,12 @@ fn archive_destination(
 }
 
 fn warn_if_schema_is_outdated(query_type: &str, result: &crate::ValidationResult) {
+    if !result.unknown_columns.is_empty() {
+        eprintln!(
+            "WARNING: downloaded {query_type} report contains unknown columns accepted in compatible mode: {}.",
+            result.unknown_columns.join(", ")
+        );
+    }
     if result.schema_version != result.recommended_schema_version {
         eprintln!(
             "WARNING: downloaded {query_type} report matches schema v{}; v{} is the latest available version. Consider recreating the IBKR Flex Query.",
@@ -1955,10 +1961,20 @@ fn validate(args: &[String]) -> Result<()> {
     let schema_dir = option(args, "--schema-dir")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("schemas/flex"));
-    let result = validate_csv(Path::new(file), &schema_dir, query_type)?;
+    let mode = option(args, "--schema-mode")
+        .map(SchemaMode::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let result = validate_csv_with_mode(Path::new(file), &schema_dir, query_type, mode)?;
 
     if !result.strict_columns {
         println!("WARNING: schema has no strict columns; only the section is validated.");
+    }
+    if !result.unknown_columns.is_empty() {
+        eprintln!(
+            "WARNING: unknown columns accepted in compatible mode: {}.",
+            result.unknown_columns.join(", ")
+        );
     }
     if result.data_rows == 0 {
         eprintln!("WARNING: report contains no data rows.");

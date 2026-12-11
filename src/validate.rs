@@ -4,18 +4,48 @@ use crate::{
 };
 use std::{fs, path::Path};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SchemaMode {
+    Strict,
+    #[default]
+    Compatible,
+}
+
+impl SchemaMode {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "strict" => Ok(Self::Strict),
+            "compatible" => Ok(Self::Compatible),
+            _ => Err("--schema-mode must be strict or compatible.".to_owned()),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ValidationResult {
     pub schema_version: String,
     pub recommended_schema_version: String,
     pub data_rows: usize,
     pub strict_columns: bool,
+    /// Index in the CSV header for each schema column, in schema order.
+    pub column_mapping: Vec<usize>,
+    /// CSV columns accepted only in compatible mode.
+    pub unknown_columns: Vec<String>,
 }
 
 /// Validates content without deriving a schema version from the filename or
 /// accounting period. Existing filenames are left untouched.
 pub fn validate_csv(file: &Path, schema_dir: &Path, query_type: &str) -> Result<ValidationResult> {
-    validate_csv_content(file, schema_dir, query_type)
+    validate_csv_with_mode(file, schema_dir, query_type, SchemaMode::Compatible)
+}
+
+pub fn validate_csv_with_mode(
+    file: &Path,
+    schema_dir: &Path,
+    query_type: &str,
+    mode: SchemaMode,
+) -> Result<ValidationResult> {
+    validate_csv_content_with_mode(file, schema_dir, query_type, mode)
 }
 
 pub fn validate_csv_content(
@@ -23,14 +53,32 @@ pub fn validate_csv_content(
     schema_dir: &Path,
     query_type: &str,
 ) -> Result<ValidationResult> {
+    validate_csv_content_with_mode(file, schema_dir, query_type, SchemaMode::Compatible)
+}
+
+pub fn validate_csv_content_with_mode(
+    file: &Path,
+    schema_dir: &Path,
+    query_type: &str,
+    mode: SchemaMode,
+) -> Result<ValidationResult> {
     let content = fs::read(file).map_err(|error| error.to_string())?;
-    validate_csv_bytes(&content, schema_dir, query_type)
+    validate_csv_bytes_with_mode(&content, schema_dir, query_type, mode)
 }
 
 pub fn validate_csv_bytes(
     content: &[u8],
     schema_dir: &Path,
     query_type: &str,
+) -> Result<ValidationResult> {
+    validate_csv_bytes_with_mode(content, schema_dir, query_type, SchemaMode::Compatible)
+}
+
+pub fn validate_csv_bytes_with_mode(
+    content: &[u8],
+    schema_dir: &Path,
+    query_type: &str,
+    mode: SchemaMode,
 ) -> Result<ValidationResult> {
     let schemas = schemas_for_query(schema_dir, query_type)?;
     let recommended = recommended_schema(schema_dir, query_type)?;
@@ -48,6 +96,8 @@ pub fn validate_csv_bytes(
     let mut header_seen = false;
     let mut data_rows = 0usize;
     let mut section_found = false;
+    let mut column_mapping = Vec::new();
+    let mut unknown_columns = Vec::new();
 
     for (record_index, record) in reader.records().enumerate() {
         let record = record.map_err(|error| format!("Invalid CSV: {error}"))?;
@@ -82,9 +132,30 @@ pub fn validate_csv_bytes(
             if has_duplicates(&header) {
                 return Err("CSV header contains duplicate column names.".to_owned());
             }
-            schema = schemas.iter().find(|candidate| candidate.columns == header);
+            schema = schemas
+                .iter()
+                .rev()
+                .find(|candidate| schema_matches_header(candidate, &header, mode));
             if schema.is_none() {
                 return Err(header_mismatch_error(&recommended.columns, &header));
+            }
+            let selected = schema.expect("schema was selected");
+            column_mapping = selected
+                .columns
+                .iter()
+                .map(|column| {
+                    header
+                        .iter()
+                        .position(|actual| actual == column)
+                        .expect("matched schema column")
+                })
+                .collect();
+            if mode == SchemaMode::Compatible {
+                unknown_columns = header
+                    .iter()
+                    .filter(|column| !selected.columns.contains(*column))
+                    .cloned()
+                    .collect();
             }
             header_seen = true;
             continue;
@@ -92,12 +163,14 @@ pub fn validate_csv_bytes(
 
         if flat_report && record_index > 0 {
             let schema = schema.as_ref().ok_or("CSV header is missing.")?;
-            if !schema.columns.is_empty() && record.len() != schema.columns.len() {
+            if !schema.columns.is_empty()
+                && record.len() != header_len(&column_mapping, &unknown_columns)
+            {
                 return Err(format!(
                     "CSV data row {} has {} columns; the header requires {}.",
                     record_index + 1,
                     record.len(),
-                    schema.columns.len()
+                    header_len(&column_mapping, &unknown_columns)
                 ));
             }
             data_rows += 1;
@@ -118,7 +191,20 @@ pub fn validate_csv_bytes(
         recommended_schema_version: recommended.version_number,
         data_rows,
         strict_columns: !schema.columns.is_empty(),
+        column_mapping,
+        unknown_columns,
     })
+}
+
+fn schema_matches_header(schema: &Schema, header: &[String], mode: SchemaMode) -> bool {
+    match mode {
+        SchemaMode::Strict => schema.columns == header,
+        SchemaMode::Compatible => schema.columns.iter().all(|column| header.contains(column)),
+    }
+}
+
+fn header_len(column_mapping: &[usize], unknown_columns: &[String]) -> usize {
+    column_mapping.len() + unknown_columns.len()
 }
 
 fn normalize_header(values: Vec<&str>) -> Vec<String> {
@@ -221,6 +307,58 @@ mod tests {
             validate_csv_bytes(b"A,B\n1\n", &directory, "cash")
                 .unwrap_err()
                 .contains("CSV data row 2 has 1 columns; the header requires 2.")
+        );
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
+    }
+
+    #[test]
+    fn compatible_mode_selects_the_latest_matching_schema_and_maps_by_name() {
+        let directory = schema_directory();
+        let result = validate_csv_bytes_with_mode(
+            b"Latest,A,Future\nnew,1,extra\n",
+            &directory,
+            "cash",
+            SchemaMode::Compatible,
+        )
+        .unwrap();
+        assert_eq!(result.schema_version, "10");
+        assert_eq!(result.column_mapping, vec![1, 0]);
+        assert_eq!(result.unknown_columns, ["Future"]);
+        assert!(
+            validate_csv_bytes_with_mode(
+                b"Latest,A,Future\nnew,1,extra\n",
+                &directory,
+                "cash",
+                SchemaMode::Strict,
+            )
+            .is_err()
+        );
+
+        let reordered = validate_csv_bytes_with_mode(
+            b"B,A,Future\n2,1,extra\n",
+            &directory,
+            "cash",
+            SchemaMode::Compatible,
+        )
+        .unwrap();
+        assert_eq!(reordered.schema_version, "1");
+        assert_eq!(reordered.column_mapping, vec![1, 0]);
+        assert_eq!(reordered.unknown_columns, ["Future"]);
+        std::fs::remove_dir_all(directory).expect("remove schema directory");
+    }
+
+    #[test]
+    fn compatible_mode_keeps_the_actual_header_width_check() {
+        let directory = schema_directory();
+        assert!(
+            validate_csv_bytes_with_mode(
+                b"A,B,Future\n1,2\n",
+                &directory,
+                "cash",
+                SchemaMode::Compatible,
+            )
+            .unwrap_err()
+            .contains("header requires 3")
         );
         std::fs::remove_dir_all(directory).expect("remove schema directory");
     }

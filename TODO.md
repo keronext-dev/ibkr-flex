@@ -128,6 +128,13 @@
 
 ## Download workflow
 
+- [x] Add reusable schema validation modes: `compatible` is the default and
+  selects the highest matching version by numeric order, accepts reordered and
+  additional columns through a name-based mapping, and emits only the required
+  unknown-column warning. `strict` preserves exact ordered-header validation
+  through `--schema-mode strict`; existing row-integrity checks remain active.
+  Verified by core validator tests and CLI checks.
+
 - [x] Allow an optional per-Flex-Query `min_date` in source CSV rows,
   validated as `YYYYMMDD` and persisted in the Store. The interactive
   inventory and download workflow consider at most the last twelve closed
