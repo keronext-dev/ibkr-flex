@@ -30,9 +30,8 @@ merge*, puis supprimer la branche distante. Ne pas pousser directement sur
 - `ci.yml` : formatage, Clippy, tests, advisories RustSec et politique de
   licences ;
 - `build.yml` : compilation release et smoke tests Linux x86_64, Windows
-  x86_64 et macOS ARM64 ; macOS est systématique pour les PR vers `main` et
-  les releases, mais optionnel ailleurs afin de ne pas attendre inutilement un
-  runner macOS pendant le développement ;
+  x86_64 et macOS ARM64 ; macOS est optionnel afin de ne pas attendre
+  inutilement un runner macOS pendant le développement ou la publication ;
 - `release.yml` : packaging et publication uniquement sur un tag `v*` dont le
   commit est atteignable depuis `main`.
 
@@ -46,8 +45,8 @@ seulement la permission `contents: read`.
 
 Le runner macOS reste `macos-15`. La variable de configuration GitHub Actions
 `ENABLE_MACOS`, si elle vaut exactement `true`, inclut macOS dans les PR, les
-pushes vers `main` et la nightly. Si elle est absente ou a une autre valeur,
-macOS est ignoré dans ces cas.
+pushes vers `main`, la nightly et les releases. Si elle est absente ou a une
+autre valeur, macOS est ignoré dans ces cas.
 
 Créer ou modifier la variable au niveau du dépôt dans **Settings → Secrets
 and variables → Actions → Variables** :
