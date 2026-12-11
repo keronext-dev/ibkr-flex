@@ -121,10 +121,10 @@ The currently configured query types are:
 
 Each query type has a schema directory, for example
 [`schemas/flex/cash/`](schemas/flex/cash/). Each JSON file in that directory
-defines one version and records the expected CSV columns in their exact order.
+defines one version and records its expected CSV columns.
 
 Each schema includes a positive integer `version_number`, `sections` and the
-expected `columns` in exact order. Published files are immutable and named
+expected `columns`. Published files are immutable and named
 `v1.json`, `v2.json`, and so on. The highest numeric version is recommended
 for new downloads; validation instead matches the CSV header against every
 known version, independently from its accounting period.
@@ -227,13 +227,15 @@ The equivalent direct invocation is:
 ./target/release/ibkr-flex-cli validate --type cash downloads/perso/cash/2025/2025-10.csv
 ```
 
-Validation warns when the report has no data rows. Schemas enforce the exact
-column list in `schemas/flex/<type>/*.json`; column order is significant.
-The filename is not used to select a schema. A header mismatch identifies the
-recommended version's expected/found column counts and first divergent column;
-an inconsistent data row identifies its row and column count. When an older
-known schema is detected, validation succeeds and reports both its version and
-the latest available version.
+Validation defaults to `compatible`: it selects the highest numeric schema
+version whose required columns are all present, accepts changed column order
+and extra columns, and warns about those unknown columns. The mapping is built
+by column name; the source CSV is never modified. Use
+`--schema-mode strict` to require the exact ordered column list, or specify
+`--schema-mode compatible` explicitly. Both modes retain duplicate-header and
+data-row-width checks. The filename is not used to select a schema. When an
+older known schema is detected, validation succeeds and reports both its
+version and the latest available version.
 
 The interactive menu contains the same validation workflow. If a report
 downloaded by the CLI fails validation, it is never written to a workspace;
