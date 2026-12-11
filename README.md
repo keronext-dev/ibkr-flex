@@ -66,9 +66,19 @@ configuration existante n'est jamais modifiée implicitement. Les rapports sont
 ne sont jamais affichés. Ce format alpha n'importe pas les anciens CSV : la
 migration explicite et le menu workspace restent à achever.
 
-Each source CSV under `conf/flex-queries/input/` uses the semicolon-separated
-columns `portfolio;portfolio_type;flex_query;api_key`; `api_key` is optional:
-without it the query can be inventoried and validated but cannot be downloaded.
+Each source CSV under `conf/flex-queries/input/` requires the semicolon-separated
+columns `portfolio;portfolio_type;flex_query`. It can additionally contain
+`api_key` and `min_date`, both optional. `min_date` is an inclusive lower bound written as
+`YYYYMMDD`: the interactive workflow never requests a monthly period whose
+last day is earlier than that date. For example, `20260115` still allows the
+January 2026 report, but excludes December 2025 and older months. Without it,
+the workflow considers the usual last twelve closed months. Without `api_key`
+the query can be inventoried and validated but cannot be downloaded.
+`min_date` belongs to the `flex_query` on its row, not to the whole portfolio.
+When IBKR returns the exact no-data response for a month, the Store advances
+only that query's `min_date` to the first day of the following month. It never
+lowers an existing bound, so later interactive runs do not ask that query for
+the month or older ones again.
 When supplied, it is the numeric Flex Query ID retained for compatibility with
 the former TOML files. The
 optional `uuid`, `schema_version` and `flex_token` columns are accepted when a

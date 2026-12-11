@@ -128,6 +128,14 @@
 
 ## Download workflow
 
+- [x] Allow an optional per-Flex-Query `min_date` in source CSV rows,
+  validated as `YYYYMMDD` and persisted in the Store. The interactive
+  inventory and download workflow consider at most the last twelve closed
+  months and never request a month whose last day precedes that query's
+  inclusive bound. An exact IBKR no-statement response atomically advances
+  only the affected query to the following month, never relaxing an existing
+  value. Verified by core CSV/store and CLI month-boundary tests.
+
 - [x] Version schema files independently from accounting periods: all schema
   JSON files retain only `version_number`, `sections` and `columns`; immutable
   `vN.json` versions are loaded numerically, with the highest version

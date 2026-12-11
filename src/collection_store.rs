@@ -77,6 +77,54 @@ pub fn apply(
         .map_err(|_| "The store could not be replaced atomically.".to_owned())
 }
 
+/// Advances, but never relaxes, the persisted lower bound for one Flex Query.
+/// The token entry is left untouched and the vault snapshot is replaced
+/// atomically only when the candidate is more restrictive.
+pub fn advance_query_min_date(
+    vault: &EncryptedVault,
+    passphrase: &str,
+    uuid: &str,
+    query_type: &str,
+    candidate: &str,
+) -> crate::Result<bool> {
+    let mut snapshot = vault
+        .snapshot(passphrase)
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    let reference = format!("{CONFIG_PREFIX}{uuid}");
+    let value = snapshot
+        .remove(&reference)
+        .ok_or_else(|| format!("Stored configuration not found: {uuid}."))?;
+    let mut configuration: CollectionConfiguration = toml::from_str(&value.expose())
+        .map_err(|_| format!("Invalid store configuration: {uuid}."))?;
+    if !configuration.query_ids.contains_key(query_type) {
+        return Err(format!(
+            "Stored Flex Query not found for {uuid}: {query_type}."
+        ));
+    }
+    if configuration
+        .query_min_dates
+        .get(query_type)
+        .is_some_and(|current| current.as_str() >= candidate)
+    {
+        return Ok(false);
+    }
+    configuration
+        .query_min_dates
+        .insert(query_type.to_owned(), candidate.to_owned());
+    configuration.flex_token = None;
+    snapshot.insert(
+        reference,
+        SecretValue::new(
+            toml::to_string(&configuration)
+                .map_err(|_| "Configuration could not be serialized.".to_owned())?,
+        ),
+    );
+    vault
+        .replace_snapshot(snapshot, passphrase)
+        .map_err(|_| "The store could not be replaced atomically.".to_owned())?;
+    Ok(true)
+}
+
 /// Adds collection changes to an already prepared snapshot. This allows a
 /// caller to commit collection and workspace rules in one vault replacement.
 pub fn apply_to_snapshot(
@@ -133,6 +181,7 @@ mod tests {
             source_filename: "demo.csv".to_owned(),
             account: "Demo".to_owned(),
             account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
             flex_token: token.map(str::to_owned),
             query_ids: BTreeMap::from([("cash".to_owned(), Some(1))]),
         }
@@ -228,6 +277,54 @@ mod tests {
         assert_eq!(restored[0].query_ids["cash"], Some(1));
         assert!(restored[0].flex_token.is_none());
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn advances_the_minimum_date_atomically_without_relaxing_it() {
+        let path = std::env::temp_dir().join(format!(
+            "ibkr-flex-min-date-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let _ = std::fs::remove_file(&path);
+        let vault = EncryptedVault::with_kdf(
+            &path,
+            keronext_vault_core::KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let mut configuration = config(uuid, Some("token"));
+        configuration.query_ids.insert("trades".to_owned(), Some(2));
+        apply(
+            &vault,
+            "passphrase",
+            &[configuration],
+            SynchronizationStrategy::Merge,
+        )
+        .unwrap();
+        assert!(advance_query_min_date(&vault, "passphrase", uuid, "cash", "20261101").unwrap());
+        assert_eq!(
+            load(&vault, "passphrase").unwrap()[0]
+                .query_min_dates
+                .get("cash")
+                .map(String::as_str),
+            Some("20261101")
+        );
+        assert!(
+            !load(&vault, "passphrase").unwrap()[0]
+                .query_min_dates
+                .contains_key("trades")
+        );
+        assert!(!advance_query_min_date(&vault, "passphrase", uuid, "cash", "20261001").unwrap());
+        assert_eq!(
+            load(&vault, "passphrase").unwrap()[0].flex_token.as_deref(),
+            Some("token")
+        );
         let _ = std::fs::remove_file(path);
     }
 }

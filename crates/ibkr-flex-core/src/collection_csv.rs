@@ -13,11 +13,12 @@ pub const FLEX_QUERY_TYPES: [&str; 9] = [
     "st_of_funds",
     "trades",
 ];
-pub const COLLECTION_CONFIGURATION_COLUMNS: [&str; 8] = [
+pub const COLLECTION_CONFIGURATION_COLUMNS: [&str; 9] = [
     "schema_version",
     "uuid",
     "portfolio",
     "portfolio_type",
+    "min_date",
     "flex_token",
     "flex_query",
     "api_key",
@@ -31,6 +32,8 @@ pub struct CollectionConfiguration {
     pub source_filename: String,
     pub account: String,
     pub account_type: String,
+    #[serde(default)]
+    pub query_min_dates: BTreeMap<String, String>,
     pub flex_token: Option<String>,
     pub query_ids: BTreeMap<String, Option<u64>>,
 }
@@ -168,6 +171,7 @@ fn same_configuration(a: &CollectionConfiguration, b: &CollectionConfiguration) 
         && a.source_filename == b.source_filename
         && a.account == b.account
         && a.account_type == b.account_type
+        && a.query_min_dates == b.query_min_dates
         && a.query_ids == b.query_ids
 }
 
@@ -190,9 +194,30 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         "api_key",
         "is_api_key",
     ];
+    let legacy_without_min_date = [
+        "schema_version",
+        "uuid",
+        "portfolio",
+        "portfolio_type",
+        "flex_token",
+        "flex_query",
+        "api_key",
+        "is_flex_token",
+    ];
+    let legacy_without_min_date_or_status = [
+        "schema_version",
+        "uuid",
+        "portfolio",
+        "portfolio_type",
+        "flex_token",
+        "flex_query",
+        "api_key",
+    ];
     if header.iter().collect::<Vec<_>>() != expected
         && header.iter().collect::<Vec<_>>() != legacy_api_key_status
-        && header.iter().collect::<Vec<_>>() != expected[..7]
+        && header.iter().collect::<Vec<_>>() != legacy_without_min_date
+        && header.iter().collect::<Vec<_>>() != legacy_without_min_date_or_status
+        && header.iter().collect::<Vec<_>>() != expected[..8]
     {
         return Err("Configuration CSV columns do not match schema v1.".to_owned());
     }
@@ -223,6 +248,16 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         }
         if value("portfolio").is_empty() {
             return Err(format!("Row {}: portfolio is required.", row + 2));
+        }
+        let min_date = (!value("min_date").is_empty()).then(|| value("min_date").to_owned());
+        if min_date
+            .as_deref()
+            .is_some_and(|value| !is_valid_compact_date(value))
+        {
+            return Err(format!(
+                "Row {}: min_date must be a valid YYYYMMDD date.",
+                row + 2
+            ));
         }
         let query = value("flex_query");
         if !FLEX_QUERY_TYPES.contains(&query) {
@@ -256,6 +291,7 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
                 source_filename: String::new(),
                 account: value("portfolio").to_owned(),
                 account_type: portfolio_type.clone(),
+                query_min_dates: BTreeMap::new(),
                 flex_token: token.clone(),
                 query_ids: BTreeMap::new(),
             });
@@ -270,6 +306,9 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         }
         if entry.query_ids.insert(query.to_owned(), query_id).is_some() {
             return Err(format!("Row {}: duplicate Flex Query for UUID.", row + 2));
+        }
+        if let Some(min_date) = min_date {
+            entry.query_min_dates.insert(query.to_owned(), min_date);
         }
     }
     Ok(configurations.into_values().collect())
@@ -309,6 +348,11 @@ pub fn export_collection_configurations_with_flex_tokens(
                     &configuration.uuid,
                     &configuration.account,
                     &configuration.account_type,
+                    configuration
+                        .query_min_dates
+                        .get(query)
+                        .map(String::as_str)
+                        .unwrap_or_default(),
                     flex_token,
                     query,
                     &id.map(|value| value.to_string()).unwrap_or_default(),
@@ -332,6 +376,23 @@ fn is_uuid(value: &str) -> bool {
             .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
 }
 
+fn is_valid_compact_date(value: &str) -> bool {
+    if value.len() != 8 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let year = value[0..4].parse::<u32>().expect("digits");
+    let month = value[4..6].parse::<u32>().expect("digits");
+    let day = value[6..8].parse::<u32>().expect("digits");
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= days
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +413,29 @@ mod tests {
         assert_eq!(configuration.query_ids["trades"], Some(20));
     }
     #[test]
+    fn preserves_and_validates_the_optional_minimum_date() {
+        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,api_key,is_flex_token";
+        let row = "1,550e8400-e29b-41d4-a716-446655440000,Demo,live,20260228,,cash,10,no";
+        let configuration = parse_collection_configurations(&format!("{header}\n{row}"))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            configuration
+                .query_min_dates
+                .get("cash")
+                .map(String::as_str),
+            Some("20260228")
+        );
+        assert!(
+            parse_collection_configurations(&format!(
+                "{header}\n{}",
+                row.replace("20260228", "20260230")
+            ))
+            .is_err()
+        );
+    }
+    #[test]
     fn refuses_invalid_account_type_and_duplicate_uuid() {
         let row = "1,550e8400-e29b-41d4-a716-446655440000,Demo,test,,cash,10";
         assert!(parse_collection_configurations(&format!("{HEADER}\n{row}")).is_err());
@@ -370,6 +454,7 @@ mod tests {
             source_filename: "demo.csv".to_owned(),
             account: "Demo".to_owned(),
             account_type: "paper".to_owned(),
+            query_min_dates: BTreeMap::new(),
             flex_token: Some("never-export".to_owned()),
             query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
         }])
@@ -385,6 +470,7 @@ mod tests {
                 source_filename: "demo.csv".to_owned(),
                 account: "Demo".to_owned(),
                 account_type: "paper".to_owned(),
+                query_min_dates: BTreeMap::new(),
                 flex_token: Some("token-to-export".to_owned()),
                 query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
             }],
@@ -401,6 +487,7 @@ mod tests {
             source_filename: "demo.csv".to_owned(),
             account: "One".to_owned(),
             account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
             flex_token: Some("same".to_owned()),
             query_ids: BTreeMap::from([("cash".to_owned(), Some(1))]),
         };
@@ -423,6 +510,7 @@ mod tests {
             source_filename: "one.csv".to_owned(),
             account: "Demo".to_owned(),
             account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
             flex_token: None,
             query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
         };
