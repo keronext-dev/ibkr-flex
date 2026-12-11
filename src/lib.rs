@@ -2,8 +2,10 @@ mod cli;
 pub mod collection_store;
 mod config;
 mod fetch;
+mod inventory;
 mod schema;
 mod validate;
+pub mod workspace_store;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -11,4 +13,4 @@ pub use cli::run;
 pub use config::DEFAULT_ARCHIVE_ROOT;
 pub use fetch::download_report;
 pub use schema::{Schema, report_end_from_filename, schema_for_report};
-pub use validate::{ValidationResult, validate_csv};
+pub use validate::{ValidationResult, validate_csv, validate_csv_bytes};

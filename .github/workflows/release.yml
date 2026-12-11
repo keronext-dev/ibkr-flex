@@ -4,12 +4,10 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing version tag to rebuild and release (for example v0.1.0)
-        required: true
-        type: string
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -32,20 +30,21 @@ jobs:
       - id: release
         name: Verify tag and package version
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]
           commit="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+          git merge-base --is-ancestor "$commit" origin/main
           version="$(awk '/^\[package\]/{in_package=1; next} in_package && /^\[/{exit} in_package && /^version = / {gsub(/"/, "", $3); print $3; exit}' Cargo.toml)"
           test -n "$version"
           test "v$version" = "$RELEASE_TAG"
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-  license-audit:
-    name: Enforce dependency license policy
+  security-and-license-audit:
+    name: Enforce security and dependency licence policy
     needs: resolve-release
     runs-on: ubuntu-22.04
     steps:
@@ -67,20 +66,15 @@ jobs:
           cargo install --locked cargo-deny --version 0.22.3 --root "$tool_root"
           echo "$tool_root/bin" >> "$GITHUB_PATH"
 
-      - name: Check all distributed targets and Cargo features
+      - name: Check security advisories, licences, targets, and features
         shell: bash
-        run: |
-          cargo deny --locked --all-features \
-            --target x86_64-unknown-linux-gnu \
-            --target x86_64-pc-windows-msvc \
-            --target aarch64-apple-darwin \
-            check licenses
+        run: ./scripts/check-security-and-licenses.sh
 
   build-and-test:
     name: Build and test ${{ matrix.release_os }} ${{ matrix.release_arch }}
     needs:
       - resolve-release
-      - license-audit
+      - security-and-license-audit
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -94,7 +88,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             release_os: windows
             release_arch: x86_64
-          - runner: macos-latest
+          - runner: macos-15
             target: aarch64-apple-darwin
             release_os: macos
             release_arch: aarch64
@@ -122,13 +116,6 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-cargo-
-
-      - name: Check formatting, lint, and test
-        shell: bash
-        run: |
-          cargo fmt --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
 
       - name: Build the distributable binary
         shell: bash

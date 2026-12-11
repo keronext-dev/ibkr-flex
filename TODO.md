@@ -2,17 +2,44 @@
 
 ## CI/CD et release
 
-- [x] Ajouter une CI GitHub Actions : formatage, Clippy, tests et smoke tests
-  sur Linux x86_64, Windows x86_64 et macOS ARM64 pour les pull requests et
-  les déclenchements manuels ; les pushes de branche gardent le contrôle Linux
-  rapide.
-- [x] Run the Windows/macOS matrix every night at 02:30 UTC only when the
-  default branch differs from the last successful scheduled CI run. Pushes
-  keep Linux-only validation; pull requests and manual runs retain the full
-  matrix.
-- [x] Ajouter une release en deux temps : le tag ou une exécution manuelle
-  reconstruit strictement le commit tagué, valide et archive les binaires ; la
-  publication GitHub n'intervient qu'après succès de toute la matrice P0, avec
+- [x] Adopter le workflow branches courtes + Draft PR vers `main` : CI
+  DevSecOps Linux et build/smoke-test multiplateforme sont séparés dans
+  `ci.yml` et `build.yml`; les pushes sont limités à `main`, les exécutions
+  obsolètes sont annulées et `release.yml` ne se déclenche que sur tag. Les
+  scripts locaux, la stratégie Squash et les réglages manuels de protection de
+  branche sont documentés dans `DEVELOPMENT_WORKFLOW.md`.
+- [x] Ajouter les hooks Git versionnés communs : le pré-commit vérifie le
+  formatage de l'index Rust et les secrets Gitleaks sans accès réseau, avec
+  installation/désinstallation explicites et documentation dans
+  `DEVELOPMENT_HOOKS.md`. Les hooks restent un complément local à la CI.
+- [ ] Configurer dans GitHub la branche par défaut `main`, le ruleset de PR et
+  les checks obligatoires documentés ; aucune approbation externe n'est requise
+  tant que le dépôt est maintenu par une seule personne.
+- [x] Ajouter un contrôle RustSec bloquant avec `cargo-deny` dans la CI et les
+  releases. Qualification initiale : des avis bloquent actuellement sur
+  `rustls`, `rustls-webpki`, `webpki-roots`, `tokio`, `url` et `serde_json` ;
+  `chrono` est signalé non maintenu. Aucune dépendance ni exception d'advisory
+  n'a été modifiée dans cet incrément.
+- [x] Remplacer `dirs` par `home 0.5.11` pour la résolution portable de
+  `$HOME` : `dirs-sys` introduisait `option-ext` sous MPL-2.0, refusée par la
+  politique. `home` est MIT/Apache-2.0 ; aucun élargissement ni exception MPL
+  n'a été ajouté. Vérifié par `cargo deny --locked --all-features` sur les
+  cibles Linux, Windows et macOS.
+- [ ] Traiter les advisories RustSec par une mise à jour qualifiée des
+  dépendances, notamment le correctif `rustls >= 0.23.46`, sans contourner le
+  contrôle bloquant.
+
+- [x] Séparer CI et build : `ci.yml` exécute formatage, Clippy, tests et
+  contrôles DevSecOps sur PR et `main`; `build.yml` compile et smoke-teste les
+  plateformes sur les mêmes événements et chaque nuit à 02:30 UTC si
+  `main` a changé depuis la dernière nightly réussie. macOS est configurable
+  par `ENABLE_MACOS` pour les PR, les pushes et la nightly, ou déclenchable
+  manuellement seul ; il reste obligatoire pour les releases. Les pushes de
+  branches de travail sont
+  supprimés pour éviter les doublons avec les PR.
+- [x] Ajouter une release en deux temps déclenchée exclusivement par tag : elle
+  vérifie que le commit tagué est issu de `main`, valide et archive les
+  binaires, puis publie seulement après succès de toute la matrice P0 et des
   checksums SHA-256. Une release existante doit être un brouillon ; aucun asset
   n'est écrasé silencieusement.
 - [x] Run all pinned GitHub-maintained workflow actions on Node.js 24:
@@ -53,6 +80,28 @@
 
 ## Configuration locale
 
+- [x] Commencer le modèle alpha multi-workspace dans le coffre chiffré
+  transitoire : CSV explicite `workspace;portfolio;environment;query_type;query_id;token`,
+  clé logique `(workspace, portfolio)`, chemins locaux séparés du CSV, refus
+  des racines identiques/imbriquées lors de leur ajout, import atomique dans le
+  coffre sans écrasement implicite, commandes `config workspace add|import`,
+  `list workspaces|portfolios` et `fetch --workspace [--portfolio]`. Vérifié
+  par `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
+  `cargo clippy --workspace --all-targets -- -D warnings`. Il reste à faire la
+  création interactive de répertoires et la suppression des commandes/formats
+  historiques.
+- [x] Migrer les règles de destination vers
+  `workspace,path,portfolio_file` : le nom stable du CSV sous `input/` pilote
+  le routage, tandis que l'UUID reste l'identité du Store/Keronext. Préserver
+  l'ordre des règles pour `FIRST_MATCH` et `ALL_MATCH`, valider les noms de
+  fichiers et les chemins, puis couvrir la synchronisation atomique et la
+  distribution multi-workspace. Les identifiants Flex sont optionnels pour
+  l'inventaire et la validation, mais une requête sans ID est explicitement
+  ignorée au téléchargement. Les rapports sont écrits sous
+  `<path>/<portfolio>/flex/<query_type>/<YYYY>/`. Vérifié par
+  `cargo test --workspace` et
+  `cargo clippy --workspace --all-targets -- -D warnings`.
+
 - [x] Introduce a storage-agnostic `CredentialStore` contract. Collection
   download and direct `fetch` resolve their Flex token through that contract;
   the transitional encrypted vault is composed at the CLI boundary and an
@@ -61,14 +110,30 @@
   not implemented or claimed as interoperable yet.
 - [x] Do not load a `.env` file implicitly. Interactive use keeps Flex tokens
   in the local encrypted vault; automation receives variables explicitly from
-  its execution environment. Both interactive and direct downloads accept a
-  configurable `--root` archive directory.
+  its execution environment. Direct downloads accept a configurable `--root`
+  archive directory; interactive downloads always use resolved workspaces.
 - [x] Use English by default for CLI prompts, progress, validation feedback,
   and errors, including the messages propagated from configuration CSV, store,
   schema, and Flex HTTP validation. The binary integration test asserts the
   `Error:` prefix and English Flex-token status.
+- [x] Allow an existing IBKR Flex token to be replaced from the interactive
+  menu: select an existing-token configuration, explicitly confirm the
+  replacement, then enter the new token through the hidden prompt. Empty input
+  or declined confirmation leaves the Store unchanged; no token is displayed.
+  Verified by `cargo test -p ibkr-flex-cli --lib` and
+  `cargo clippy -p ibkr-flex-cli --all-targets -- -D warnings`.
+- [ ] Improve the interactive UX after the alpha: menu navigation, readability,
+  first-use guidance, CSV-path configuration and consistency of confirmations
+  and errors. This must not delay the Keronext MVP.
 
 ## Download workflow
+
+- [x] Allow an interactive download run to select one configured Flex Query
+  type before the inventory (for example `cash` or `trades`), or all types.
+  The selection filters the inventory preview, missing-report count and
+  download calls without changing the stored configuration. Verified by
+  `cargo test -p ibkr-flex-cli --lib` and
+  `cargo clippy -p ibkr-flex-cli --all-targets -- -D warnings`.
 
 - [x] Add functional menu tests for selection, archive-root handling and
   recovery after an IBKR error. The menu retains failures while subsequent
@@ -80,15 +145,36 @@
   error `1018`, without retrying invalid credentials or invalid queries. The
   transient Flex V3 codes `1001`, `1004`–`1009`, `1019` and `1021` wait five
   seconds; `1018` preserves its 60-second backoff.
-- [x] Let the interactive menu select a period instead of only the last
-  complete calendar month. It offers the last complete month, a month, or an
-  inclusive custom period bounded to the Flex 365-day maximum.
+- [x] Build an in-memory, schema-validating monthly inventory from workspace
+  files. A valid file name contains exactly two separated `YYYYMMDD` dates in
+  one month; multi-month and invalid files are reported and excluded. The
+  interactive menu first lists the missing reports and their destination
+  workspaces for the last twelve closed months, then offers `GO`/`SKIP`/`QUIT`.
+  It downloads only missing reports and refreshes the inventory after each
+  successful distribution. Generated names
+  follow `flex.<query_id>.<QueryType>.<start>.<end>.csv`; no existing user
+  file is renamed. A downloaded CSV is schema-validated before it is written.
+  A rejected download is preserved without overwrite under `sandbox/` for
+  manual validation; the same `validate FILE --type QUERY_TYPE` workflow is
+  available as a CLI command and from the interactive menu.
+  Direct downloads are restricted to a single calendar month. The binary test
+  covers independent inventories in two workspaces plus excluded multimonth
+  and malformed filenames. Several valid files for one monthly key remain
+  available but are reported, with their paths, as a non-blocking warning.
 - [x] Validate all nine supported Flex Query types against downloaded IBKR
   reports (`2026-11`). Empty `interest_accruals`, `lent` and `options_paid`
   reports are accepted with the expected warning.
 
 ## Configuration CSV et Store local
 
+- [x] Importer les CSV individuels de `conf/flex-queries/input/` dans une
+  unique transaction du Store, puis reconstruire sur confirmation la vue
+  informative `output/` avec le même nom de fichier ; `output/` n'est jamais
+  relu et le Store reste la source des UUID. Les Flex tokens ne sont exportés
+  qu'après confirmation explicite, tandis que
+  leur présence est visible via `is_flex_token=yes` et dans `view`. Vérifié par
+  `cargo test -p ibkr-flex-cli` et `cargo test -p ibkr-flex-core`, dont le
+  scénario `output` masqué → parsing → Store neuf.
 - [x] Import and export the Excel-compatible configuration CSV. Import is
   previewed and uses an explicit `merge` or `replace` strategy; export never
   contains Flex tokens. The Store applies the prepared snapshot atomically.

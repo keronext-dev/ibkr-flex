@@ -9,18 +9,20 @@ resolver = "2"
 
 [package]
 name = "ibkr-flex-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
-chrono = "0.4"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 csv = "1.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+home = "=0.5.11"
+regex = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ibkr-flex-core = { path = "crates/ibkr-flex-core" }
 keronext-credentials-core = { path = "crates/keronext-credentials-core" }

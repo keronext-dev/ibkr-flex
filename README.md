@@ -9,15 +9,19 @@ consumed by other tools and data-processing pipelines.
 
 ## Setup
 
-Create a Flex Web Service token in the IBKR Client Portal, then import the
-Excel-compatible configuration CSV into the encrypted local Store:
+Create a Flex Web Service token in the IBKR Client Portal. Put source CSVs in
+`conf/flex-queries/input/`, then start the encrypted local Store:
 
 ```sh
-IBKR_FLEX_STORE_PASSPHRASE='…' cargo run -- config import templates/collection-configurations.example.csv --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --strategy merge --confirm APPLY
+cargo run -- interactive
 ```
 
-Start the binary without an argument to use the guided menu. It offers
-downloads, completion of missing tokens and a configuration listing.
+When the Store is empty, the guided menu imports the files from `input` before
+showing the download menu. It then offers to export an informational view to
+`conf/flex-queries/output/`. The export may be cleared only after explicit
+confirmation. It asks separately whether the Flex token may be included; the
+default is `no`. In both cases, `is_flex_token` records whether the Store
+contains a token, without revealing it. It is never an input to the workflow.
 No `.env` file, shell variable, or `vault:` reference needs to be entered by a
 normal user. The CLI does not load `.env` files: automation must provide its
 explicit environment variables through its execution environment.
@@ -32,16 +36,53 @@ include it in source code or logs, or share it in an issue or bug report.
 
 ## Flex Query configuration
 
-Collection configurations are imported from a single CSV file, designed for
-Excel. Use [`templates/collection-configurations.empty.csv`](templates/collection-configurations.empty.csv)
-as the empty template and [`templates/collection-configurations.example.csv`](templates/collection-configurations.example.csv)
-as a non-secret example. The `flex_token` column is optional on import and is
-excluded from CSV exports.
+### Workspaces (alpha, nouveau format)
+
+Le coffre chiffré transitoire peut désormais contenir plusieurs workspaces
+indépendants. Aucun adaptateur KDBX n'est introduit par cette évolution.
+Le nouveau CSV ne réutilise pas le schéma historique et n'a pas de workspace
+par défaut : ses colonnes, dans cet ordre, sont
+`workspace;portfolio;environment;query_type;query_id;token`. Les séparateurs
+`,` sont aussi acceptés à l'import. `environment` vaut `live` ou `paper`.
+
+Le chemin local est une propriété de la machine et du coffre, jamais du CSV.
+Il doit être configuré explicitement avant l'import ; les racines ne peuvent
+être ni identiques ni imbriquées (après résolution des liens symboliques) :
+
+```sh
+ibkr-flex-cli config workspace add prod /archives/ibkr/prod \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli config workspace import conf/workspaces.csv \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list workspaces --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list portfolios --workspace prod --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli fetch --workspace prod --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+```
+
+L'import prépare et remplace le snapshot du coffre en une opération : en cas
+d'erreur, aucun portefeuille partiellement importé n'est persistant. Une
+configuration existante n'est jamais modifiée implicitement. Les rapports sont
+écrits dans `<racine-workspace>/<portfolio>/flex/<query_type>/<YYYY>/`. Les tokens
+ne sont jamais affichés. Ce format alpha n'importe pas les anciens CSV : la
+migration explicite et le menu workspace restent à achever.
+
+Each source CSV under `conf/flex-queries/input/` uses the semicolon-separated
+columns `portfolio;portfolio_type;flex_query;api_key`; `api_key` is optional:
+without it the query can be inventoried and validated but cannot be downloaded.
+When supplied, it is the numeric Flex Query ID retained for compatibility with
+the former TOML files. The
+optional `uuid`, `schema_version` and `flex_token` columns are accepted when a
+previous export is copied into `input`; `is_flex_token` is also accepted as an
+optional status column. UUIDs are read from the Store, which is
+the source of truth; existing Store entries are not overwritten. The export
+writes one normalized CSV for each source CSV, preserving its filename (for
+example `input/perso.csv` becomes `output/perso.csv`). Back up `conf/`: it is
+local and ignored by Git.
 
 Create the required Flex Queries in the IBKR Client Portal and record their
-numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains both the
-non-secret configuration and tokens, with each token stored separately from
-the exported configuration. A token is not tied to one report type such as
+numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains the generated
+configuration and tokens, with each token stored separately from the output.
+A token is not tied to one report type such as
 `cash` or `trades`: one token serves the Flex Queries that IBKR authorizes for
 that configuration.
 
@@ -92,21 +133,30 @@ After a release build, the direct equivalent is:
 ./target/release/ibkr-flex-cli list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
-The interactive menu lets you choose the last complete month, a month, or a
-custom inclusive period. Non-interactive fetches default to the last complete
-calendar month. Each configuration is isolated by its UUID and writes to
-`downloads/<uuid>/<type>/<YYYY>/YYYY-MM.csv`:
+The interactive menu inventories the configured workspaces, then proposes the
+last twelve complete calendar months for each portfolio. It only downloads
+missing monthly reports and writes them to the resolved workspace as
+`<portfolio>/flex/<query_type>/<YYYY>/flex.<query_id>.<QueryType>.<start>.<end>.csv`.
+Before the inventory, select one configured Flex Query type such as `cash` or
+`trades`, or select all types. The selection limits both the missing-report
+preview and the downloads for that interactive run.
+The direct `fetch` command also accepts only a single calendar month; it
+defaults to the last complete month:
 
 ```sh
 cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
-Choose another local archive root for either the interactive menu or a direct
-fetch with `--root`; the UUID/type/year layout is retained below it:
+Choose another local archive root for a direct fetch with `--root`:
 
 ```sh
-cargo run -- interactive --root /chemin/vers/mes-archives
 cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --root /chemin/vers/mes-archives
+```
+
+Inspect the local monthly inventory and validation errors with:
+
+```sh
+cargo run -- inventory --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 ### Build and run the binary
@@ -155,7 +205,7 @@ import it with an explicit `merge` or `replace` strategy. Exports leave
 `config complete-tokens --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE`
 to fill missing tokens portfolio by portfolio.
 
-Validate a downloaded report against its schema:
+Validate a CSV against the schema of its declared Flex Query type:
 
 ```sh
 cargo run -- validate --type cash downloads/perso/cash/2025/2025-10.csv
@@ -169,9 +219,18 @@ The equivalent direct invocation is:
 
 Validation warns when the report has no data rows. Schemas enforce the exact
 column list in `schemas/flex/<type>/*.json`; column order is significant.
-The CSV filename embeds its period: `YYYY.csv`, `YYYY-MM.csv`,
-`YYYY-MM-DD.csv`, or `<start>_to_<end>.csv`. This period is checked for a
-valid filename, but schema selection uses the current UTC processing date.
+The filename supplies the period and `--type` selects the expected schema.
+It accepts the generated `flex.<query_id>.<QueryType>.<YYYYMMDD>.<YYYYMMDD>.csv`
+form, as well as the historical period names. A header mismatch identifies the
+expected/found column counts and first divergent column; an inconsistent data
+row identifies its row and column count. Schema selection uses the current UTC
+processing date.
+
+The interactive menu contains the same validation workflow. If a report
+downloaded by the CLI fails validation, it is never written to a workspace;
+the original CSV is retained under `./sandbox/<portfolio>/<type>/<year>/` for
+manual inspection. A repeated rejected download receives a `.rejected-N`
+suffix and never overwrites an earlier sandbox file.
 
 ## Local storage
 
@@ -191,6 +250,50 @@ downloads/
 The archive belongs to you and can be backed up, moved, or processed
 independently from `ibkr-flex`.
 
+## FAQ — configuration CSV synchronization
+
+**Why does a removed input CSV still appear in `output/`?**
+
+The interactive configuration action and `config import-directory` both
+synchronize `input/` with the encrypted Store. `output/` remains an
+informational export of that Store, not an input source.
+
+**How do I make the Store match `input/`?**
+
+Use the interactive synchronization action, or run:
+
+```sh
+ibkr-flex-cli config sync-directory conf/flex-queries/input \
+  --vault-file ibkr-flex.secrets \
+  --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+```
+
+It first lists the source files to add, update, and remove, then asks for a
+confirmation. For automation, `--confirm APPLY` is that explicit confirmation.
+An empty input directory is refused, so it cannot accidentally erase the Store.
+
+The synchronization prepares a complete replacement snapshot. Additions,
+updates, and deletions are committed together, atomically; cancellation or an
+error leaves the Store unchanged. After a successful synchronization, export
+again to rebuild `output/` without the removed files.
+
+`workspace.csv` is synchronized in the same transaction when it is found in
+`input/workspace.csv` or beside that directory at
+`conf/flex-queries/workspace.csv`. Its rules are validated against the input
+CSV filenames of the configuration batch before the Store is changed.
+
+Each rule keeps the columns `workspace,path,portfolio_file`. `portfolio_file`
+is the stable name of one source file under `input/`; it is used for routing,
+whereas the UUID remains an internal Store/Keronext identity. Several rules may
+target the same file: `FIRST_MATCH` keeps the first one and `ALL_MATCH`
+distributes to every distinct workspace. For example:
+
+```csv
+workspace;path;portfolio_file
+cto;$HOME/keronext/cto;perso.csv
+shared;$HOME/keronext/shared;perso.csv
+```
+
 ## Scope
 
 `ibkr-flex` retrieves and locally archives IBKR Flex Query data. It does not
@@ -208,10 +311,17 @@ pre-1.0 and may change in a future explicitly announced release.
 
 ## Continuous integration and releases
 
-GitHub Actions validates formatting, Clippy, tests, and the compiled binary on
-Linux x86_64, Windows x86_64, and macOS ARM64 for pull requests and manual
-runs. Branch pushes run the Linux check first. The binary integration scenario
-covers `--help`, `--version`, encrypted-store import/list/export, Unicode and
+Development uses short `feature/*`, `fix/*`, and `chore/*` branches with Draft
+Pull Requests into `main`. The required local commands, merge rules, workflow
+responsibilities, and GitHub branch-protection settings are documented in
+[DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKFLOW.md).
+
+GitHub Actions separates CI quality/security/licences from release builds: CI
+checks formatting, Clippy, tests, RustSec advisories and dependency licences;
+the build workflow compiles and smoke-tests Linux x86_64, Windows x86_64, and
+macOS ARM64. Feature branches run through their PR only, and obsolete runs are
+cancelled when a newer commit is pushed. The binary integration scenario covers
+`--help`, `--version`, encrypted-store import/list/export, Unicode and
 space-containing paths, and the absence of Flex tokens from visible output and
 exported CSV files. The current Store is a transitional encrypted format, not
 an interoperable KDBX implementation.
@@ -220,29 +330,26 @@ The download integration test runs the CLI against a local simulated Flex HTTP
 service. `IBKR_FLEX_BASE_URL` is a test hook used by that scenario; normal use
 continues to call the Interactive Brokers Flex service.
 
-Releases are rebuilt from an existing `vX.Y.Z` tag. The workflow checks out the
-tagged commit, validates the package version, tests and packages every required
-platform, then generates `SHA256SUMS`. It creates or reuses a draft release and
-publishes it only after the complete build matrix succeeds. Existing release
-assets are never overwritten: resolve a failed draft explicitly before rerunning
-the workflow.
+Releases are rebuilt only from an existing `vX.Y.Z` tag whose commit is
+reachable from `main`. The workflow validates the package version, packages
+every required platform, then generates `SHA256SUMS`. It creates or reuses a
+draft release and publishes it only after the complete build matrix succeeds.
+Existing release assets are never overwritten: resolve a failed draft
+explicitly before rerunning the tag workflow.
 
 Dependency licences are enforced in CI and before every release with pinned
 `cargo-deny 0.22.3`. Install and run the same check locally with:
 
 ```sh
 cargo install --locked cargo-deny --version 0.22.3
-cargo deny --locked --all-features \
-  --target x86_64-unknown-linux-gnu \
-  --target x86_64-pc-windows-msvc \
-  --target aarch64-apple-darwin \
-  check licenses
+./scripts/check-quality.sh
+./scripts/check-security-and-licenses.sh
 ```
 
 The allow-list and the current qualification result are documented in
 [deny.toml](deny.toml) and [DEPENDENCY-LICENSES.md](DEPENDENCY-LICENSES.md).
-The check is intentionally blocking: do not add licence exceptions merely to
-make a build pass.
+The checks are intentionally blocking: do not add licence or advisory
+exceptions merely to make a build pass.
 
 The interactive terminal rendering, window resizing, and OS security warnings
 remain manual checks. Simulated HTTP download scenarios and pseudo-terminal

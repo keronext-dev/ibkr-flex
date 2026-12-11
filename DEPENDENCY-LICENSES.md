@@ -50,6 +50,12 @@ release notices and access to the exact source archive. `ibkr-flex` does not
 resolve `smartstring`, so it deliberately has no unused exception for it. MPL
 remains rejected by default in this repository.
 
+For the portable `$HOME` resolution used by workspace paths, `ibkr-flex` uses
+`home 0.5.11` (`MIT OR Apache-2.0`). It replaces `dirs 6.0.0`, whose
+`dirs-sys` dependency introduced `option-ext 0.2.0` under `MPL-2.0`. No MPL
+exception was added: the selected crate provides the required Windows, Linux
+and macOS resolution within the existing policy.
+
 ## Follow-up assessments
 
 `cargo-about 0.9.3` was assessed as a candidate for generating complete
