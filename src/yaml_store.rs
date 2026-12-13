@@ -50,7 +50,7 @@ mod tests {
     use super::*;
 
     const ENRICHED: &str = r#"
-schema_version: 1
+schema_version: 1.0.1
 workspaces:
   personal:
     path: /tmp/personal

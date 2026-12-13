@@ -91,17 +91,17 @@ local and ignored by Git.
 
 ### YAML exchange projection
 
-The YAML V1 projection is stored atomically in the encrypted vault and can be
+The YAML 1.0.1 projection is stored atomically in the encrypted vault and can be
 round-tripped without interpreting Keronext extensions such as
 `organization_id`, `organization_alias`, `portfolio_id`, and `account_id`:
 
 ```sh
-ibkr-flex-cli config yaml import conf/flex-queries/configuration.yaml \
+ibkr-flex-cli config yaml import conf/flex-queries/configuration-ib.yaml \
   --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
-ibkr-flex-cli config yaml export configuration.yaml \
+ibkr-flex-cli config yaml export configuration-ib.yaml \
   --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 # Explicit secret export:
-ibkr-flex-cli config yaml export configuration.yaml \
+ibkr-flex-cli config yaml export configuration-ib.yaml \
   --include-flex-tokens \
   --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
@@ -112,8 +112,31 @@ the Store's download projection while preserving tokens for unchanged
 workspace/portfolio aliases. CSV files remain the downloaded IBKR reports,
 not configuration.
 
+`schema_version` versions this document contract, independently from the CLI
+release. Version 1.0.1 is the current supported format. The integer version 1
+is normalized in memory when it already has the 1.0.1 workspace structure;
+an older V1 document without the required workspace archive path produces a
+migration diagnostic instead.
+
 `flex_token` is optional. Interactive YAML export asks whether to include it;
 the non-interactive form omits it unless `--include-flex-tokens` is supplied.
+
+### Scan of Flex CSV fields
+
+`conf/flex-queries/scan.yaml` independently maps a semantic field name to the
+physical CSV column selected in each Flex Query. `defaults.fields` applies to
+all query types; a query-specific mapping adds fields or overrides only the
+same semantic field. This lets a local client discover compatible accounts,
+currencies or asset classes without putting Keronext rules into this project.
+
+```sh
+ibkr-flex-cli scan --config conf/flex-queries/scan.yaml \
+  --flex-query cash path/to/flex-cash.csv
+```
+
+The command streams one or more CSV files of the given type and prints a
+deterministic JSON object containing distinct non-empty values. It fails with
+the mapped semantic field and physical column when a CSV is incompatible.
 
 Create the required Flex Queries in the IBKR Client Portal and record their
 numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains the generated
