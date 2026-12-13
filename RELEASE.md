@@ -26,7 +26,8 @@ git push origin dev
 
 For example, `0.1.0-alpha.3-SNAPSHOT` becomes `0.1.0-alpha.3` in a commit
 named `chore(release): prepare v0.1.0-alpha.3`. The script updates both Cargo
-files, verifies the locked dependency graph and runs the local quality checks.
+files, verifies that the root package version is identical in both files,
+verifies the locked dependency graph and runs the local quality checks.
 It neither creates nor pushes a tag.
 
 ## Step 2 — Merge the release
@@ -78,7 +79,8 @@ git push origin dev
 
 The command verifies that the former release tag exists on `origin`, that
 `main` was integrated into `dev`, and that the supplied version is strictly
-greater under SemVer. It creates
+greater under SemVer. It also synchronizes the root package version in
+`Cargo.lock` and refuses to commit if it differs from `Cargo.toml`. It creates
 `chore(version): prepare 0.1.0-alpha.4-SNAPSHOT`. Development then resumes on
 `0.1.0-alpha.4-SNAPSHOT`.
 

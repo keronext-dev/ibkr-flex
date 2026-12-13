@@ -33,6 +33,23 @@ package_version() {
   ' Cargo.toml
 }
 
+package_lock_version() {
+  local package_name
+  package_name="$(awk '
+    /^\[package\]$/ { in_package=1; next }
+    in_package && /^\[/ { exit }
+    in_package && /^name = / { gsub(/"/, "", $3); print $3; exit }
+  ' Cargo.toml)"
+
+  awk -v package_name="$package_name" '
+    /^\[\[package\]\]$/ { in_package=1; name=""; next }
+    in_package && /^name = / { gsub(/"/, "", $3); name=$3; next }
+    in_package && name == package_name && /^version = / {
+      gsub(/"/, "", $3); print $3; exit
+    }
+  ' Cargo.lock
+}
+
 valid_semver() {
   [[ "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]
 }
@@ -56,6 +73,10 @@ replace_version() {
 
 verify_cargo() {
   cargo check --workspace
+  local manifest_version lock_version
+  manifest_version="$(package_version)"
+  lock_version="$(package_lock_version)"
+  [[ "$lock_version" == "$manifest_version" ]] || fail "Cargo.lock records $lock_version for the root package, expected $manifest_version"
   cargo check --workspace --locked
 }
 

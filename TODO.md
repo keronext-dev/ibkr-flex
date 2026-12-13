@@ -48,7 +48,9 @@
   de release, tag local annoté et initialisation explicite du prochain
   `-SNAPSHOT`, accompagnés de `RELEASE.md`. La pipeline refuse désormais une
   version `SNAPSHOT` et rejoue formatage, Clippy et tests sur le commit tagué
-  avant les builds et la publication.
+  avant les builds et la publication. Les scripts synchronisent la version du
+  paquet racine dans `Cargo.lock` et refusent tout commit si elle diffère de
+  `Cargo.toml`; vérifié par les scénarios de scripts de release.
 - [x] Run all pinned GitHub-maintained workflow actions on Node.js 24:
   checkout v7.0.1, cache v6.1.0, upload-artifact v7.0.2, and
   download-artifact v8.0.0. Every SHA is annotated with its semantic version.

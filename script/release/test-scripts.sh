@@ -15,7 +15,24 @@ git -C "$worktree" config user.email "release-test@example.test"
 mkdir -p "$worktree/script/release" "$worktree/scripts" "$temporary/bin"
 cp "$SOURCE_DIR/script/release/version.sh" "$SOURCE_DIR/script/release/prepare-tag.sh" "$worktree/script/release/"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$worktree/scripts/check-quality.sh"
-printf '%s\n' '#!/usr/bin/env bash' '[[ "${CARGO_FAIL:-}" != 1 ]]' > "$temporary/bin/cargo"
+cat > "$temporary/bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "${CARGO_FAIL:-}" != 1 ]]
+
+if [[ " $* " != *" --locked "* && "${CARGO_SKIP_LOCK_SYNC:-}" != 1 ]]; then
+  version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+  temporary_lock="$(mktemp Cargo.lock.test.XXXXXX)"
+  awk -v version="$version" '
+    /^\[\[package\]\]$/ { in_package=1 }
+    in_package && /^name = "release-script-fixture"$/ { root_package=1 }
+    root_package && /^version = / { print "version = \"" version "\""; root_package=0; next }
+    { print }
+  ' Cargo.lock > "$temporary_lock"
+  mv "$temporary_lock" Cargo.lock
+fi
+EOF
 chmod +x "$worktree/script/release/"*.sh "$worktree/scripts/check-quality.sh" "$temporary/bin/cargo"
 printf '%s\n' '[workspace]' 'members = ["."]' '' '[package]' 'name = "release-script-fixture"' 'version = "0.1.0-alpha.2-SNAPSHOT"' 'edition = "2024"' > "$worktree/Cargo.toml"
 printf '%s\n' 'version = 4' '' '[[package]]' 'name = "release-script-fixture"' 'version = "0.1.0-alpha.2-SNAPSHOT"' > "$worktree/Cargo.lock"
@@ -42,9 +59,14 @@ git -C "$worktree" restore Cargo.toml
 expect_failure env CARGO_FAIL=1 bash "$worktree/script/release/version.sh" prepare-release
 test "$(awk -F'"' '/^version = / { print $2; exit }' "$worktree/Cargo.toml")" = "0.1.0-alpha.2-SNAPSHOT"
 test -z "$(git -C "$worktree" status --porcelain)"
+expect_failure env CARGO_SKIP_LOCK_SYNC=1 bash "$worktree/script/release/version.sh" prepare-release
+test "$(awk -F'"' '/^version = / { print $2; exit }' "$worktree/Cargo.toml")" = "0.1.0-alpha.2-SNAPSHOT"
+test "$(awk -F'"' '/name = "release-script-fixture"/{root=1; next} root && /^version = / { print $2; exit }' "$worktree/Cargo.lock")" = "0.1.0-alpha.2-SNAPSHOT"
+test -z "$(git -C "$worktree" status --porcelain)"
 run bash "$worktree/script/release/version.sh" prepare-release
 test "$(git -C "$worktree" log -1 --pretty=%s)" = "chore(release): prepare v0.1.0-alpha.2"
 test "$(awk -F'"' '/^version = / { print $2; exit }' "$worktree/Cargo.toml")" = "0.1.0-alpha.2"
+test "$(awk -F'"' '/name = "release-script-fixture"/{root=1; next} root && /^version = / { print $2; exit }' "$worktree/Cargo.lock")" = "0.1.0-alpha.2"
 git -C "$worktree" switch main >/dev/null
 git -C "$worktree" merge --ff-only dev >/dev/null
 git -C "$worktree" push origin main >/dev/null
@@ -59,4 +81,5 @@ expect_failure bash "$worktree/script/release/version.sh" next-development 0.1.0
 run bash "$worktree/script/release/version.sh" next-development 0.1.0-alpha.3
 test "$(git -C "$worktree" log -1 --pretty=%s)" = "chore(version): prepare 0.1.0-alpha.3-SNAPSHOT"
 test "$(awk -F'"' '/^version = / { print $2; exit }' "$worktree/Cargo.toml")" = "0.1.0-alpha.3-SNAPSHOT"
+test "$(awk -F'"' '/name = "release-script-fixture"/{root=1; next} root && /^version = / { print $2; exit }' "$worktree/Cargo.lock")" = "0.1.0-alpha.3-SNAPSHOT"
 echo "Release scripts: all temporary-repository scenarios passed."
