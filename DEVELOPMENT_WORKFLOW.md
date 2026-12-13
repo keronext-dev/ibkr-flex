@@ -49,10 +49,10 @@ absente ou encore en brouillon ; une release déjà publiée reste protégée.
 
 Les jobs de release ne restaurent ni n'écrivent de cache Cargo : une
 publication est volontairement plus lente afin de ne pas consommer un cache
-accessible depuis des branches de travail. Les workflows CI et Build ne
-mettent en cache que les téléchargements Cargo (`registry` et `git`), sous une
-clé exacte de `Cargo.lock` ; ils n'utilisent ni `target` ni clé de restauration
-générique. Le tag manuel reste une entrée non fiable pour l'analyse statique,
+accessible depuis des branches de travail. Les workflows CI et Build n'utilisent
+pas de cache explicite : cette séparation évite qu'une exécution de PR puisse
+influencer une exécution protégée. Le tag manuel reste une entrée non fiable
+pour l'analyse statique,
 mais il est refusé avant toute compilation s'il n'existe pas, si son commit
 n'est pas atteignable depuis `main`, ou si la version du paquet ne lui
 correspond pas.

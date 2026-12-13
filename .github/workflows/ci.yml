@@ -31,14 +31,6 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Restore Cargo cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: linux-cargo-${{ hashFiles('Cargo.lock') }}
-
       - name: Check formatting, lint, and tests
         shell: bash
         run: ./scripts/check-quality.sh
