@@ -1,0 +1,99 @@
+# Release process
+
+Releases are manual, reproducible and independent from any particular forge.
+The development version ends in `-SNAPSHOT`; a published version does not.
+Tags are immutable and use the `v` prefix. Never reuse a published version or
+move, delete or overwrite a published tag.
+
+The scripts use only Git, Cargo and the project's existing quality checks.
+They fetch the relevant remote references before validating the branch, never
+push anything, and restore `Cargo.toml` and `Cargo.lock` if a validation fails
+before the versioning commit is created.
+
+## Step 1 — Prepare the release
+
+Start from a clean and synchronized `dev` branch whose package version ends in
+`-SNAPSHOT`.
+
+```bash
+git switch dev
+git pull --ff-only origin dev
+
+./script/release/version.sh prepare-release
+
+git push origin dev
+```
+
+For example, `0.1.0-alpha.3-SNAPSHOT` becomes `0.1.0-alpha.3` in a commit
+named `chore(release): prepare v0.1.0-alpha.3`. The script updates both Cargo
+files, verifies the locked dependency graph and runs the local quality checks.
+It neither creates nor pushes a tag.
+
+## Step 2 — Merge the release
+
+Create a pull request from `dev` to `main`. Wait for all required CI checks,
+review it and merge it.
+
+## Step 3 — Prepare the release tag
+
+```bash
+git switch main
+git pull --ff-only origin main
+
+./script/release/prepare-tag.sh
+```
+
+The script requires a clean, synchronized `main`, a valid non-SNAPSHOT Cargo
+version and an unused tag locally and on `origin`. It creates an annotated
+local tag, prints its commit SHA and the exact publication command.
+
+## Step 4 — Publish the release
+
+```bash
+git push origin v0.1.0-alpha.3
+```
+
+Pushing the tag triggers the release pipeline. Wait for it to finish and
+verify the release and all expected binaries before continuing.
+
+## Step 5 — Synchronize the development branch
+
+```bash
+git switch dev
+git pull --ff-only origin dev
+git merge main
+git push origin dev
+```
+
+## Step 6 — Prepare the next development version
+
+Provide the next version explicitly, without `-SNAPSHOT`, so alpha, beta, RC
+and stable transitions remain deliberate.
+
+```bash
+./script/release/version.sh next-development 0.1.0-alpha.4
+
+git push origin dev
+```
+
+The command verifies that the former release tag exists on `origin`, that
+`main` was integrated into `dev`, and that the supplied version is strictly
+greater under SemVer. It creates
+`chore(version): prepare 0.1.0-alpha.4-SNAPSHOT`. Development then resumes on
+`0.1.0-alpha.4-SNAPSHOT`.
+
+## Pipeline guarantees
+
+The release workflow only accepts a `v*` tag whose commit is reachable from
+`main` and whose text exactly matches the Cargo package version. It rejects
+SNAPSHOT versions, reruns quality checks and the security/licence audit, then
+builds and smoke-tests every selected platform before publishing a draft
+release and its checksummed archives. A tag is never pushed by the scripts.
+
+The scripts can be checked without any project release through:
+
+```bash
+./script/release/test-scripts.sh
+```
+
+It creates only a temporary Git repository and a temporary bare `origin`.

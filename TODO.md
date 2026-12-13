@@ -37,13 +37,18 @@
   déclenchable manuellement seul. Les pushes de
   branches de travail sont
   supprimés pour éviter les doublons avec les PR.
-- [x] Ajouter une release en deux temps déclenchée par tag, relançable
-  manuellement sur un tag existant : elle vérifie que le commit tagué est issu
+- [x] Ajouter une release en deux temps déclenchée par tag, relançable depuis
+  l'exécution du tag existant : elle vérifie que le commit tagué est issu
   de `main`, valide et archive les binaires, puis publie seulement après succès
   de toute la matrice P0 et des checksums SHA-256. Une release existante doit
   être un brouillon ; aucun asset n'est écrasé silencieusement. La publication
   configure explicitement le dépôt GitHub CLI, sans checkout ni cache Cargo
   inutiles.
+- [x] Standardiser le cycle de version manuel : scripts portables de préparation
+  de release, tag local annoté et initialisation explicite du prochain
+  `-SNAPSHOT`, accompagnés de `RELEASE.md`. La pipeline refuse désormais une
+  version `SNAPSHOT` et rejoue formatage, Clippy et tests sur le commit tagué
+  avant les builds et la publication.
 - [x] Run all pinned GitHub-maintained workflow actions on Node.js 24:
   checkout v7.0.1, cache v6.1.0, upload-artifact v7.0.2, and
   download-artifact v8.0.0. Every SHA is annotated with its semantic version.
