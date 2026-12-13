@@ -290,17 +290,18 @@ impl EncryptedVault {
             version: argon2::Version::Version13,
         };
         let mut database = Database::with_config(config);
-        let mut root = database.root_mut();
-        for (reference, value) in &document.entries {
-            let mut entry = root.add_entry();
-            entry.set_unprotected(fields::TITLE, reference);
-            if reference == CONFIGURATION_ENTRY {
-                entry.set_unprotected(YAML_FIELD, value);
-            } else {
-                entry.set_protected(fields::PASSWORD, value);
+        {
+            let mut root = database.root_mut();
+            for (reference, value) in &document.entries {
+                let mut entry = root.add_entry();
+                entry.set_unprotected(fields::TITLE, reference);
+                if reference == CONFIGURATION_ENTRY {
+                    entry.set_unprotected(YAML_FIELD, value);
+                } else {
+                    entry.set_protected(fields::PASSWORD, value);
+                }
             }
         }
-        drop(root);
         let mut bytes = Vec::new();
         database
             .save(&mut bytes, &DatabaseKey::new().with_password(passphrase))

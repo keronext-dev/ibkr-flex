@@ -4,4 +4,4 @@ ibkr-flex.toml
 target/
 downloads/
 conf
-ibkr-flex.secrets
+*.kdbx*
