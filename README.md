@@ -152,6 +152,10 @@ that configuration.
 The Store is a password-protected KDBX 4.1 file using Argon2id. Its root
 contains a `configuration` entry with the full YAML in the `yaml` field, and
 one protected-password entry named `flex-token:<uuid>` per Flex token.
+The implementation is pinned to `kplib = "=0.20.4"`; its Rust API is hidden
+behind the vault facade. Every successful replacement is atomic and retains
+the preceding encrypted file as `ibkr-flex.kdbx.bak`; only one writer may
+change a vault at a time.
 
 Use `list flex` to inspect every stored configuration and Query ID without
 exposing a credential value:

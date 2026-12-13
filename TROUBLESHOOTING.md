@@ -25,7 +25,7 @@ without disclosing a Flex token or financial data.
 | `YAML schema_version 1 is obsolete` | Update the document to `schema_version: 1.0.1` and make sure every workspace has a `path`. A V1 document that already contains `path` is accepted and normalized in memory. |
 | `Unsupported YAML schema_version` | Use a YAML document for the supported version shown in the error. Do not merely rename an unknown format version. |
 | `Invalid YAML configuration` | Correct the indicated field and line, then import the file again. Exporting the current configuration first is a safe way to obtain the expected shape. |
-| Vault cannot be opened | Check that the intended vault file and passphrase were selected. Do not overwrite or delete an existing vault: a newly created vault cannot restore its tokens. Restore only a known local backup if one exists. |
+| Vault cannot be opened | Check that the intended vault file and passphrase were selected. Do not overwrite or delete it. The preceding encrypted state is retained as `<vault>.bak` after each successful mutation; restore it only after verifying its passphrase, then retain both files until the issue is resolved. |
 | No configuration is present | Import the YAML configuration through the interactive menu or `config yaml import`; then complete any missing tokens locally. |
 
 The YAML configuration is not a backup of a token unless it was explicitly
@@ -70,8 +70,9 @@ redacted `scan.yaml` mapping instead.
 
 ## Scope of recovery
 
-This MVP does not provide a server-side recovery service or an interoperable
-KDBX vault. The client remains responsible for backing up its local archive
-and encrypted vault through its normal workstation backup process. A lost
-vault passphrase or token must be replaced locally; it cannot be recovered by
-the project or by IBKR through this CLI.
+This MVP does not provide a server-side recovery service. The KDBX 4.1 vault
+is interoperable with KeePassXC as qualified by the project tests, but the
+client remains responsible for backing up its local archive and encrypted
+vault through its normal workstation backup process. A lost vault passphrase
+or token must be replaced locally; it cannot be recovered by the project or
+by IBKR through this CLI.
