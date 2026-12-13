@@ -37,10 +37,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
           key: linux-cargo-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            linux-cargo-
 
       - name: Check formatting, lint, and tests
         shell: bash
