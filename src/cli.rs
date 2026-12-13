@@ -3,7 +3,7 @@ use crate::{
     fetch::download_report,
     inventory::{Inventory, scan_query_directory},
     validate::{SchemaMode, validate_csv_bytes, validate_csv_with_mode},
-    workspace_store,
+    workspace_store, yaml_store,
 };
 use ibkr_flex_core::{
     SynchronizationStrategy, export_collection_configurations,
@@ -49,7 +49,20 @@ const CONFIG_EXPORT_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_COMPLETE_TOKENS_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_WORKSPACE_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_SYNC_DIRECTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--confirm"];
+const CONFIG_YAML_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
+const CONFIG_YAML_EXPORT_OPTIONS: &[&str] =
+    &["--vault-file", "--passphrase-env", "--include-flex-tokens"];
 const DEFAULT_VAULT_FILE: &str = "ibkr-flex.secrets";
+const INTERACTIVE_MENU_ITEMS: &[&str] = &[
+    "Download missing monthly reports (up to 12 months)",
+    "Import YAML configuration into Store",
+    "Export YAML configuration from Store",
+    "Complete missing Flex tokens",
+    "Replace an existing Flex token",
+    "View portfolios, Flex Queries and workspaces",
+    "Validate a CSV against a Flex Query schema",
+    "Exit",
+];
 
 const USAGE: &str =
     "Usage: ibkr-flex-cli [interactive | fetch | validate | inventory | list | config]";
@@ -114,25 +127,12 @@ pub async fn run(args: Vec<String>) -> Result<()> {
 
 fn configuration(args: &[String]) -> Result<()> {
     match args {
-        [command, file, options @ ..] if command == "import" => config_import(file, options),
-        [command, directory, options @ ..] if command == "import-directory" => {
-            config_sync_directory(directory, options)
-        }
-        [command, directory, options @ ..] if command == "sync-directory" => {
-            config_sync_directory(directory, options)
-        }
-        [command, options @ ..] if command == "build" => config_build(options),
-        [command, file, options @ ..] if command == "export" => config_export(file, options),
-        [command, options @ ..] if command == "complete-tokens" => config_complete_tokens(options),
-        [command, action, name, path, options @ ..]
-            if command == "workspace" && action == "add" => config_workspace_add(name, path, options),
         [command, action, file, options @ ..]
-            if command == "workspace" && action == "import" => config_workspace_import(file, options),
-        [command, action, strategy, options @ ..]
-            if command == "workspace" && action == "strategy" => {
-            config_workspace_strategy(strategy, options)
-        }
-        _ => Err("Usage: ibkr-flex-cli config build --input DIRECTORY --output DIRECTORY | config import CONFIG.csv --vault-file FILE --passphrase-env VARIABLE [--strategy merge|replace --confirm APPLY] | config export CONFIG.csv --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
+            if command == "yaml" && action == "import" => config_yaml_import(file, options),
+        [command, action, file, options @ ..]
+            if command == "yaml" && action == "export" => config_yaml_export(file, options),
+        [command, options @ ..] if command == "complete-tokens" => config_complete_tokens(options),
+        _ => Err("Usage: ibkr-flex-cli config yaml import CONFIG.yaml --vault-file FILE --passphrase-env VARIABLE | config yaml export CONFIG.yaml [--include-flex-tokens] --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
     }
 }
 
@@ -441,6 +441,17 @@ fn parse_source_configuration(
         .from_reader(content.as_bytes());
     let headers = reader.headers().map_err(|error| error.to_string())?.clone();
     let column = |name: &str| headers.iter().position(|value| value == name);
+    if column("flex_query_id").is_some() && column("api_key").is_some() {
+        return Err(format!(
+            "{}: flex_query_id and legacy api_key cannot both be present.",
+            path.display()
+        ));
+    }
+    let query_id_column = if column("flex_query_id").is_some() {
+        "flex_query_id"
+    } else {
+        "api_key"
+    };
     for required in ["portfolio", "portfolio_type", "flex_query"] {
         if column(required).is_none() {
             return Err(format!("{}: missing {required} column.", path.display()));
@@ -464,12 +475,12 @@ fn parse_source_configuration(
         let account_value = value("portfolio");
         let type_value = value("portfolio_type");
         let query = value("flex_query");
-        let id = (!value("api_key").is_empty())
-            .then(|| value("api_key").parse::<u64>())
+        let id = (!value(query_id_column).is_empty())
+            .then(|| value(query_id_column).parse::<u64>())
             .transpose()
             .map_err(|_| {
                 format!(
-                    "{} row {}: api_key must be a positive Flex Query ID.",
+                    "{} row {}: flex_query_id must be a positive Flex Query ID.",
                     path.display(),
                     row_index + 2
                 )
@@ -591,6 +602,17 @@ fn config_build(options: &[String]) -> Result<()> {
             }
         }
         let column = |name: &str| headers.iter().position(|value| value == name);
+        if column("flex_query_id").is_some() && column("api_key").is_some() {
+            return Err(format!(
+                "{}: flex_query_id and legacy api_key cannot both be present.",
+                path.display()
+            ));
+        }
+        let query_id_column = if column("flex_query_id").is_some() {
+            "flex_query_id"
+        } else {
+            "api_key"
+        };
         let index = |name: &str| column(name).expect("required column");
         let mut account = None;
         let mut account_type = None;
@@ -604,7 +626,7 @@ fn config_build(options: &[String]) -> Result<()> {
             let account_value = row.get(index("portfolio")).unwrap_or("").trim();
             let type_value = row.get(index("portfolio_type")).unwrap_or("").trim();
             let query = row.get(index("flex_query")).unwrap_or("").trim();
-            let id = column("api_key")
+            let id = column(query_id_column)
                 .and_then(|position| row.get(position))
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -612,7 +634,7 @@ fn config_build(options: &[String]) -> Result<()> {
                 .transpose()
                 .map_err(|_| {
                     format!(
-                        "{} row {}: api_key must be a positive Flex Query ID.",
+                        "{} row {}: flex_query_id must be a positive Flex Query ID.",
                         path.display(),
                         row_index + 2
                     )
@@ -808,6 +830,137 @@ fn config_export(file: &str, options: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn config_yaml_import(file: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_YAML_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config yaml import.".to_owned());
+    }
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    let configuration = ibkr_flex_core::parse_yaml_configuration(
+        &fs::read_to_string(file).map_err(|error| error.to_string())?,
+    )?;
+    replace_yaml_configuration(&vault, &passphrase, &configuration)?;
+    println!("YAML configuration imported atomically: {file}");
+    Ok(())
+}
+
+/// Persists the exchange document and its local download projection together.
+/// The derived key is a stable Store address built from public aliases, not an
+/// IBKR or Keronext identifier.
+fn replace_yaml_configuration(
+    vault: &EncryptedVault,
+    passphrase: &str,
+    configuration: &ibkr_flex_core::YamlConfiguration,
+) -> Result<()> {
+    let (configurations, rules) = yaml_download_projection(configuration)?;
+    let mut snapshot = vault
+        .snapshot(passphrase)
+        .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    let mut stored_configuration = configuration.clone();
+    for workspace in stored_configuration.workspaces.values_mut() {
+        for portfolio in &mut workspace.portfolios {
+            portfolio.flex_token = None;
+        }
+    }
+    yaml_store::replace_in_snapshot(&mut snapshot, &stored_configuration)?;
+    collection_store::apply_to_snapshot(
+        &mut snapshot,
+        &configurations,
+        SynchronizationStrategy::Replace,
+    )?;
+    workspace_store::replace_rules_in_snapshot(
+        &mut snapshot,
+        ibkr_flex_core::WorkspaceResolutionStrategy::FirstMatch,
+        &rules,
+    )?;
+    vault
+        .replace_snapshot(snapshot, passphrase)
+        .map_err(|_| "The store could not be replaced atomically.".to_owned())
+}
+
+fn yaml_download_projection(
+    configuration: &ibkr_flex_core::YamlConfiguration,
+) -> Result<(
+    Vec<ibkr_flex_core::CollectionConfiguration>,
+    Vec<ibkr_flex_core::WorkspaceRule>,
+)> {
+    let mut configurations = Vec::new();
+    let mut rules = Vec::new();
+    for (workspace, value) in &configuration.workspaces {
+        for portfolio in &value.portfolios {
+            let address = format!("{workspace}:{}", portfolio.alias);
+            let source_filename = format!("{workspace}--{}.yaml", portfolio.alias);
+            configurations.push(ibkr_flex_core::CollectionConfiguration {
+                uuid: address,
+                source_filename: source_filename.clone(),
+                account: portfolio.alias.clone(),
+                account_type: portfolio.portfolio_type.clone(),
+                query_min_dates: BTreeMap::new(),
+                flex_token: portfolio.flex_token.clone(),
+                query_ids: portfolio
+                    .flex_queries
+                    .iter()
+                    .map(|(kind, id)| (kind.clone(), Some(*id)))
+                    .collect(),
+            });
+            rules.push(ibkr_flex_core::WorkspaceRule {
+                workspace: workspace.clone(),
+                path: value.path.clone(),
+                portfolio_file: source_filename,
+            });
+        }
+    }
+    validate_unique_flex_queries(&configurations)?;
+    validate_workspace_rule_paths(&rules)?;
+    Ok((configurations, rules))
+}
+
+fn config_yaml_export(file: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_YAML_EXPORT_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config yaml export.".to_owned());
+    }
+    let vault = config_vault(options)?;
+    let passphrase = vault_passphrase(options)?;
+    let configuration = yaml_configuration_for_export(
+        &vault,
+        &passphrase,
+        options
+            .iter()
+            .any(|option| option == "--include-flex-tokens"),
+    )?;
+    let content = ibkr_flex_core::export_yaml_configuration(&configuration)?;
+    fs::write(file, content).map_err(|error| error.to_string())?;
+    println!("YAML configuration exported: {file}");
+    Ok(())
+}
+
+fn yaml_configuration_for_export(
+    vault: &EncryptedVault,
+    passphrase: &str,
+    include_flex_tokens: bool,
+) -> Result<ibkr_flex_core::YamlConfiguration> {
+    let mut configuration = yaml_store::load(vault, passphrase)?;
+    let tokens = include_flex_tokens
+        .then(|| collection_store::load(vault, passphrase))
+        .transpose()?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| item.flex_token.map(|token| (item.uuid, token)))
+        .collect::<BTreeMap<_, _>>();
+    for (workspace, value) in &mut configuration.workspaces {
+        for portfolio in &mut value.portfolios {
+            portfolio.flex_token = include_flex_tokens
+                .then(|| {
+                    tokens
+                        .get(&format!("{workspace}:{}", portfolio.alias))
+                        .cloned()
+                })
+                .flatten();
+        }
+    }
+    Ok(configuration)
+}
+
 fn config_complete_tokens(options: &[String]) -> Result<()> {
     if !positional_args(options, CONFIG_COMPLETE_TOKENS_OPTIONS)?.is_empty() {
         return Err("Unexpected argument for config complete-tokens.".to_owned());
@@ -852,27 +1005,21 @@ async fn interactive(args: &[String]) -> Result<()> {
         println!("Encrypted vault created: {}", vault_path.display());
         passphrase
     };
-    if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
-        println!("No configuration in the store; synchronize configuration CSV files first.");
-        interactive_import_directory(&vault, &passphrase)?;
-        if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
-            return Err("No configuration was imported.".to_owned());
+    match yaml_store::load(&vault, &passphrase) {
+        Ok(_) => {}
+        Err(error) if error == "No YAML configuration is stored." => {
+            println!("No YAML configuration is stored; import one from the menu.");
         }
+        Err(error) => return Err(error),
     }
     loop {
         println!("\nIBKR Flex — menu");
         let action = choose(
             "Choice",
-            &[
-                "Download missing monthly reports (up to 12 months)".to_owned(),
-                "Synchronize configuration CSV files with Store".to_owned(),
-                "Export configurations to CSV files".to_owned(),
-                "Complete missing Flex tokens".to_owned(),
-                "Replace an existing Flex token".to_owned(),
-                "View portfolios, Flex Queries and workspaces".to_owned(),
-                "Validate a CSV against a Flex Query schema".to_owned(),
-                "Exit".to_owned(),
-            ],
+            &INTERACTIVE_MENU_ITEMS
+                .iter()
+                .map(|item| (*item).to_owned())
+                .collect::<Vec<_>>(),
         )?;
         match action {
             0 => {
@@ -891,8 +1038,8 @@ async fn interactive(args: &[String]) -> Result<()> {
                 )
                 .await?
             }
-            1 => interactive_import_directory(&vault, &passphrase)?,
-            2 => interactive_export(&vault, &passphrase)?,
+            1 => interactive_yaml_import(&vault, &passphrase)?,
+            2 => interactive_yaml_export(&vault, &passphrase)?,
             3 => complete_missing_tokens(&vault, &passphrase)?,
             4 => replace_existing_flex_token(&vault, &passphrase)?,
             5 => {
@@ -906,6 +1053,42 @@ async fn interactive(args: &[String]) -> Result<()> {
             _ => unreachable!("choice is validated"),
         }
     }
+}
+
+fn interactive_yaml_import(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("YAML configuration file (default conf/flex-queries/configuration.yaml)")?;
+    let file = if path.is_empty() {
+        "conf/flex-queries/configuration.yaml"
+    } else {
+        &path
+    };
+    let configuration = ibkr_flex_core::parse_yaml_configuration(
+        &fs::read_to_string(file).map_err(|error| error.to_string())?,
+    )?;
+    replace_yaml_configuration(vault, passphrase, &configuration)?;
+    println!("YAML configuration imported atomically: {file}");
+    Ok(())
+}
+
+fn interactive_yaml_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("YAML output file (default conf/flex-queries/configuration.yaml)")?;
+    let file = if path.is_empty() {
+        "conf/flex-queries/configuration.yaml"
+    } else {
+        &path
+    };
+    if Path::new(file).exists() && !confirm(&format!("Overwrite {file}?"), false)? {
+        return Ok(());
+    }
+    let include_flex_tokens = confirm("Include Flex tokens in the YAML export?", false)?;
+    let configuration = yaml_configuration_for_export(vault, passphrase, include_flex_tokens)?;
+    fs::write(
+        file,
+        ibkr_flex_core::export_yaml_configuration(&configuration)?,
+    )
+    .map_err(|error| error.to_string())?;
+    println!("YAML configuration exported: {file}");
+    Ok(())
 }
 
 fn interactive_validate() {
@@ -2100,6 +2283,10 @@ fn positional_args<'a>(args: &'a [String], allowed_options: &[&str]) -> Result<V
             if !seen_options.insert(argument.as_str()) {
                 return Err(format!("Option provided more than once: {argument}."));
             }
+            if argument == "--include-flex-tokens" {
+                index += 1;
+                continue;
+            }
             let value = args
                 .get(index + 1)
                 .filter(|value| !value.starts_with("--"))
@@ -2412,6 +2599,37 @@ mod tests {
     }
 
     #[test]
+    fn interactive_menu_makes_yaml_the_primary_exchange_format() {
+        assert_eq!(
+            INTERACTIVE_MENU_ITEMS[1..3],
+            [
+                "Import YAML configuration into Store",
+                "Export YAML configuration from Store",
+            ]
+        );
+    }
+
+    #[test]
+    fn yaml_projection_uses_workspace_and_portfolio_aliases_as_store_addresses() {
+        let root =
+            std::env::temp_dir().join(format!("ibkr-flex-yaml-projection-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let yaml = format!(
+            "schema_version: 1\nworkspaces:\n  personal:\n    path: {}\n    portfolios:\n      - alias: cto\n        portfolio_type: live\n        flex_queries:\n          cash: 42\n        flex_token: test-secret\n",
+            root.display()
+        );
+        let configuration = ibkr_flex_core::parse_yaml_configuration(&yaml).unwrap();
+
+        let (configurations, rules) = yaml_download_projection(&configuration).unwrap();
+
+        assert_eq!(configurations[0].uuid, "personal:cto");
+        assert_eq!(configurations[0].source_filename, "personal--cto.yaml");
+        assert_eq!(configurations[0].flex_token.as_deref(), Some("test-secret"));
+        assert_eq!(rules[0].path, root.display().to_string());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn recognizes_the_ibkr_no_statement_response() {
         assert!(is_statement_unavailable(
             "IBKR SendRequest : Statement is not available."
@@ -2538,7 +2756,7 @@ mod tests {
         unsafe { std::env::set_var("TEST_SYNC_PASSPHRASE", "passphrase") };
         fs::write(
             directory.join("a.csv"),
-            "portfolio;portfolio_type;flex_query;api_key;min_date\na;live;cash;1;20260115\n",
+            "portfolio;portfolio_type;flex_query;flex_query_id;min_date\na;live;cash;1;20260115\n",
         )
         .unwrap();
         config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
@@ -2552,7 +2770,7 @@ mod tests {
         fs::remove_file(directory.join("a.csv")).unwrap();
         fs::write(
             directory.join("b.csv"),
-            "portfolio;portfolio_type;flex_query;api_key\nb;live;cash;2\n",
+            "portfolio;portfolio_type;flex_query;flex_query_id\nb;live;cash;2\n",
         )
         .unwrap();
         config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();

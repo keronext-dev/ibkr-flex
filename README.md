@@ -68,19 +68,19 @@ migration explicite et le menu workspace restent à achever.
 
 Each source CSV under `conf/flex-queries/input/` requires the semicolon-separated
 columns `portfolio;portfolio_type;flex_query`. It can additionally contain
-`api_key` and `min_date`, both optional. `min_date` is an inclusive lower bound written as
+`flex_query_id` and `min_date`, both optional. `min_date` is an inclusive lower bound written as
 `YYYYMMDD`: the interactive workflow never requests a monthly period whose
 last day is earlier than that date. For example, `20260115` still allows the
 January 2026 report, but excludes December 2025 and older months. Without it,
-the workflow considers the usual last twelve closed months. Without `api_key`
+the workflow considers the usual last twelve closed months. Without `flex_query_id`
 the query can be inventoried and validated but cannot be downloaded.
 `min_date` belongs to the `flex_query` on its row, not to the whole portfolio.
 When IBKR returns the exact no-data response for a month, the Store advances
 only that query's `min_date` to the first day of the following month. It never
 lowers an existing bound, so later interactive runs do not ask that query for
 the month or older ones again.
-When supplied, it is the numeric Flex Query ID retained for compatibility with
-the former TOML files. The
+When supplied, it is the numeric Flex Query ID. The former `api_key` column is
+accepted only as a migration alias; it is never an API key or secret. The
 optional `uuid`, `schema_version` and `flex_token` columns are accepted when a
 previous export is copied into `input`; `is_flex_token` is also accepted as an
 optional status column. UUIDs are read from the Store, which is
@@ -88,6 +88,32 @@ the source of truth; existing Store entries are not overwritten. The export
 writes one normalized CSV for each source CSV, preserving its filename (for
 example `input/perso.csv` becomes `output/perso.csv`). Back up `conf/`: it is
 local and ignored by Git.
+
+### YAML exchange projection
+
+The YAML V1 projection is stored atomically in the encrypted vault and can be
+round-tripped without interpreting Keronext extensions such as
+`organization_id`, `organization_alias`, `portfolio_id`, and `account_id`:
+
+```sh
+ibkr-flex-cli config yaml import conf/flex-queries/configuration.yaml \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli config yaml export configuration.yaml \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+# Explicit secret export:
+ibkr-flex-cli config yaml export configuration.yaml \
+  --include-flex-tokens \
+  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+```
+
+The YAML document is the configuration format for Flex downloads. Each
+workspace declares its local archive `path`; importing it atomically replaces
+the Store's download projection while preserving tokens for unchanged
+workspace/portfolio aliases. CSV files remain the downloaded IBKR reports,
+not configuration.
+
+`flex_token` is optional. Interactive YAML export asks whether to include it;
+the non-interactive form omits it unless `--include-flex-tokens` is supplied.
 
 Create the required Flex Queries in the IBKR Client Portal and record their
 numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains the generated

@@ -15,6 +15,8 @@ pub struct YamlConfiguration {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct YamlWorkspace {
+    /// Logical, portable archive root; `$HOME` is expanded only locally.
+    pub path: String,
     pub portfolios: Vec<YamlPortfolio>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, Value>,
@@ -22,10 +24,11 @@ pub struct YamlWorkspace {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct YamlPortfolio {
-    pub local_portfolio_id: String,
     pub alias: String,
     pub portfolio_type: String,
     pub flex_queries: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flex_token: Option<String>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, Value>,
 }
@@ -63,31 +66,21 @@ fn validate(configuration: &YamlConfiguration) -> Result<()> {
     }
     for (workspace_name, workspace) in &configuration.workspaces {
         validate_alias(workspace_name, "workspace")?;
+        if workspace.path.trim().is_empty() {
+            return Err(format!("Workspace {workspace_name} has no path."));
+        }
         if workspace.portfolios.is_empty() {
             return Err(format!(
                 "Workspace {workspace_name} must contain at least one portfolio."
             ));
         }
         let mut aliases = BTreeSet::new();
-        let mut identifiers = BTreeSet::new();
         for portfolio in &workspace.portfolios {
-            if !is_uuid(&portfolio.local_portfolio_id) {
-                return Err(format!(
-                    "Portfolio {} has an invalid local_portfolio_id.",
-                    portfolio.alias
-                ));
-            }
             validate_alias(&portfolio.alias, "portfolio alias")?;
             if !aliases.insert(portfolio.alias.to_ascii_lowercase()) {
                 return Err(format!(
                     "Workspace {workspace_name} contains duplicate portfolio alias {}.",
                     portfolio.alias
-                ));
-            }
-            if !identifiers.insert(&portfolio.local_portfolio_id) {
-                return Err(format!(
-                    "Workspace {workspace_name} contains duplicate local_portfolio_id {}.",
-                    portfolio.local_portfolio_id
                 ));
             }
             if !matches!(portfolio.portfolio_type.as_str(), "live" | "paper") {
@@ -98,6 +91,16 @@ fn validate(configuration: &YamlConfiguration) -> Result<()> {
             }
             if portfolio.flex_queries.is_empty() {
                 return Err(format!("Portfolio {} has no Flex Query.", portfolio.alias));
+            }
+            if portfolio
+                .flex_token
+                .as_deref()
+                .is_some_and(|token| token.trim().is_empty())
+            {
+                return Err(format!(
+                    "Portfolio {} has an empty Flex token.",
+                    portfolio.alias
+                ));
             }
             for (query_type, query_id) in &portfolio.flex_queries {
                 if !FLEX_QUERY_TYPES.contains(&query_type.as_str()) || *query_id == 0 {
@@ -124,15 +127,6 @@ fn validate_alias(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(index, byte)| {
-            matches!(index, 8 | 13 | 18 | 23)
-                .then_some(byte == b'-')
-                .unwrap_or_else(|| byte.is_ascii_hexdigit())
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,19 +135,21 @@ mod tests {
 schema_version: 1
 workspaces:
   personal:
+    path: $HOME/ibkr/personal
     portfolios:
-      - local_portfolio_id: 8ca6d13f-4b3e-4b84-a3bc-8a6c8ccdaa77
+      - portfolio_id: 8ca6d13f-4b3e-4b84-a3bc-8a6c8ccdaa77
         alias: zulu
         portfolio_type: live
         flex_queries:
           trades: 1738669
         keronext:
           organization_id: remote-organization
+          organization_alias: personal
           accounts:
             entries:
               - account_id: remote-account
                 alias: main-eur
-      - local_portfolio_id: 4a36d13f-4b3e-4b84-a3bc-8a6c8ccdaa77
+      - portfolio_id: 4a36d13f-4b3e-4b84-a3bc-8a6c8ccdaa77
         alias: alpha
         portfolio_type: paper
         flex_queries:

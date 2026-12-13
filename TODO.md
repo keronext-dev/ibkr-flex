@@ -86,6 +86,19 @@
 
 ## Configuration locale
 
+- [x] Raccorder la projection YAML V1 au Store chiffré : `config yaml import`
+  et `config yaml export` lisent et écrivent atomiquement le document complet,
+  en préservant les extensions Keronext opaques sans leur attribuer de
+  sémantique. Un import YAML reconstruit atomiquement la projection locale de
+  téléchargement à partir des chemins de workspace ; les commandes et le menu
+  de configuration CSV sont retirés. Vérifié par les tests de
+  `ibkr-flex-core` et `ibkr-flex-cli`.
+
+- [x] Renommer le champ CSV historique `api_key` en `flex_query_id` : les
+  exports, templates et diagnostics emploient le nom non ambigu ; les imports
+  acceptent encore `api_key` comme alias de migration, sans jamais le traiter
+  comme un secret. Vérifié par les tests de `ibkr-flex-core` et de la CLI.
+
 - [x] Introduire le contrat YAML V1 partagé avec la CLI Keronext dans
   `ibkr-flex-core` : validation de la projection publique, conservation
   sémantique des extensions opaques (notamment `keronext`) et rendu
