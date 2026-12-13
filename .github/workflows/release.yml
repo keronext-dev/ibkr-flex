@@ -46,8 +46,28 @@ jobs:
           version="$(git show "${commit}:Cargo.toml" | awk '/^\[package\]/{in_package=1; next} in_package && /^\[/{exit} in_package && /^version = / {gsub(/"/, "", $3); print $3; exit}')"
           test -n "$version"
           test "v$version" = "$RELEASE_TAG"
+          [[ "$version" != *-SNAPSHOT ]]
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  quality-and-tests:
+    name: Re-run quality and tests for the tagged commit
+    needs: resolve-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Check formatting, lint, and tests
+        shell: bash
+        run: ./scripts/check-quality.sh
 
   security-and-license-audit:
     name: Enforce security and dependency licence policy
@@ -78,7 +98,9 @@ jobs:
 
   select-release-platforms:
     name: Select release platforms
-    needs: security-and-license-audit
+    needs:
+      - quality-and-tests
+      - security-and-license-audit
     runs-on: ubuntu-22.04
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
@@ -105,6 +127,7 @@ jobs:
     name: Build and test ${{ matrix.release_os }} ${{ matrix.release_arch }}
     needs:
       - resolve-release
+      - quality-and-tests
       - security-and-license-audit
       - select-release-platforms
     runs-on: ${{ matrix.runner }}
