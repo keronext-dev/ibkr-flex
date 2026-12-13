@@ -34,6 +34,9 @@ separately in a private `keronext.kdbx` vault. Never pass a token
 as a command-line argument, commit it,
 include it in source code or logs, or share it in an issue or bug report.
 
+For client-facing handling of configuration, vault, download, validation and
+scan failures, see [Troubleshooting and client error procedure](TROUBLESHOOTING.md).
+
 ## Flex Query configuration
 
 ### Workspaces (alpha, nouveau format)
