@@ -3,13 +3,9 @@ use crate::{
     fetch::download_report,
     inventory::{Inventory, scan_query_directory},
     validate::{SchemaMode, validate_csv_bytes, validate_csv_with_mode},
-    workspace_store,
+    workspace_store, yaml_store,
 };
-use ibkr_flex_core::{
-    SynchronizationStrategy, export_collection_configurations,
-    export_collection_configurations_with_flex_tokens, parse_collection_configurations,
-    parse_workspace_rules, preview_synchronization, validate_unique_flex_queries,
-};
+use ibkr_flex_core::{SynchronizationStrategy, validate_unique_flex_queries};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use keronext_credentials_core::CredentialStore;
 use keronext_vault_core::EncryptedVault;
@@ -18,7 +14,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 const IBKR_MAX_DAYS: i64 = 365;
@@ -39,17 +35,21 @@ const LIST_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const VALIDATE_OPTIONS: &[&str] = &["--type", "--schema-dir", "--schema-mode"];
 const INVENTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--schema-dir"];
 const INTERACTIVE_OPTIONS: &[&str] = &["--vault-file"];
-const CONFIG_IMPORT_OPTIONS: &[&str] = &[
-    "--vault-file",
-    "--passphrase-env",
-    "--strategy",
-    "--confirm",
-];
-const CONFIG_EXPORT_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_COMPLETE_TOKENS_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
-const CONFIG_WORKSPACE_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
-const CONFIG_SYNC_DIRECTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--confirm"];
+const CONFIG_YAML_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
+const CONFIG_YAML_EXPORT_OPTIONS: &[&str] =
+    &["--vault-file", "--passphrase-env", "--include-flex-tokens"];
 const DEFAULT_VAULT_FILE: &str = "ibkr-flex.secrets";
+const INTERACTIVE_MENU_ITEMS: &[&str] = &[
+    "Download missing monthly reports (up to 12 months)",
+    "Import YAML configuration into Store",
+    "Export YAML configuration from Store",
+    "Complete missing Flex tokens",
+    "Replace an existing Flex token",
+    "View portfolios, Flex Queries and workspaces",
+    "Validate a CSV against a Flex Query schema",
+    "Exit",
+];
 
 const USAGE: &str =
     "Usage: ibkr-flex-cli [interactive | fetch | validate | inventory | list | config]";
@@ -114,95 +114,13 @@ pub async fn run(args: Vec<String>) -> Result<()> {
 
 fn configuration(args: &[String]) -> Result<()> {
     match args {
-        [command, file, options @ ..] if command == "import" => config_import(file, options),
-        [command, directory, options @ ..] if command == "import-directory" => {
-            config_sync_directory(directory, options)
-        }
-        [command, directory, options @ ..] if command == "sync-directory" => {
-            config_sync_directory(directory, options)
-        }
-        [command, options @ ..] if command == "build" => config_build(options),
-        [command, file, options @ ..] if command == "export" => config_export(file, options),
-        [command, options @ ..] if command == "complete-tokens" => config_complete_tokens(options),
-        [command, action, name, path, options @ ..]
-            if command == "workspace" && action == "add" => config_workspace_add(name, path, options),
         [command, action, file, options @ ..]
-            if command == "workspace" && action == "import" => config_workspace_import(file, options),
-        [command, action, strategy, options @ ..]
-            if command == "workspace" && action == "strategy" => {
-            config_workspace_strategy(strategy, options)
-        }
-        _ => Err("Usage: ibkr-flex-cli config build --input DIRECTORY --output DIRECTORY | config import CONFIG.csv --vault-file FILE --passphrase-env VARIABLE [--strategy merge|replace --confirm APPLY] | config export CONFIG.csv --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
+            if command == "yaml" && action == "import" => config_yaml_import(file, options),
+        [command, action, file, options @ ..]
+            if command == "yaml" && action == "export" => config_yaml_export(file, options),
+        [command, options @ ..] if command == "complete-tokens" => config_complete_tokens(options),
+        _ => Err("Usage: ibkr-flex-cli config yaml import CONFIG.yaml --vault-file FILE --passphrase-env VARIABLE | config yaml export CONFIG.yaml [--include-flex-tokens] --vault-file FILE --passphrase-env VARIABLE | config complete-tokens --vault-file FILE --passphrase-env VARIABLE".to_owned()),
     }
-}
-
-fn config_workspace_add(name: &str, path: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_WORKSPACE_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config workspace add.".to_owned());
-    }
-    let root = canonical_workspace_root(Path::new(path))?;
-    let vault = config_vault(options)?;
-    let passphrase = vault_passphrase(options)?;
-    let mut workspaces = workspace_store::load_workspaces(&vault, &passphrase)?;
-    if workspaces
-        .iter()
-        .any(|workspace| workspace.name.eq_ignore_ascii_case(name) && workspace.name != name)
-    {
-        return Err("Workspace names must not differ only by case.".to_owned());
-    }
-    for workspace in &workspaces {
-        let other = canonical_workspace_root(&workspace.root)?;
-        if root == other || root.starts_with(&other) || other.starts_with(&root) {
-            return Err("Workspace roots must be distinct and must not be nested.".to_owned());
-        }
-    }
-    workspaces.push(workspace_store::Workspace {
-        name: name.to_owned(),
-        root,
-    });
-    workspace_store::import_new(&vault, &passphrase, &workspaces, &[])?;
-    println!("Workspace added.");
-    Ok(())
-}
-
-fn config_workspace_import(file: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_WORKSPACE_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config workspace import.".to_owned());
-    }
-    let vault = config_vault(options)?;
-    let passphrase = vault_passphrase(options)?;
-    let rules =
-        parse_workspace_rules(&fs::read_to_string(file).map_err(|error| error.to_string())?)?;
-    let configurations = collection_store::load_metadata(&vault, &passphrase)?;
-    for rule in &rules {
-        if !configurations
-            .iter()
-            .any(|configuration| configuration.source_filename == rule.portfolio_file)
-        {
-            return Err(format!(
-                "Unknown portfolio_file in workspace CSV: {}.",
-                rule.portfolio_file
-            ));
-        }
-    }
-    validate_workspace_rule_paths(&rules)?;
-    let (strategy, _) = workspace_store::load_rules(&vault, &passphrase)?;
-    workspace_store::replace_rules(&vault, &passphrase, strategy, &rules)?;
-    println!("Workspace rules imported atomically.");
-    Ok(())
-}
-
-fn config_workspace_strategy(value: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_WORKSPACE_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config workspace strategy.".to_owned());
-    }
-    let strategy = ibkr_flex_core::WorkspaceResolutionStrategy::parse(value)?;
-    let vault = config_vault(options)?;
-    let passphrase = vault_passphrase(options)?;
-    let (_, rules) = workspace_store::load_rules(&vault, &passphrase)?;
-    workspace_store::replace_rules(&vault, &passphrase, strategy, &rules)?;
-    println!("Workspace resolution strategy updated.");
-    Ok(())
 }
 
 fn validate_workspace_rule_paths(rules: &[ibkr_flex_core::WorkspaceRule]) -> Result<()> {
@@ -219,593 +137,135 @@ fn validate_workspace_rule_paths(rules: &[ibkr_flex_core::WorkspaceRule]) -> Res
     Ok(())
 }
 
-fn canonical_workspace_root(path: &Path) -> Result<PathBuf> {
-    if !path.is_dir() {
-        return Err(format!(
-            "Workspace path does not exist or is not a directory: {}.",
-            path.display()
-        ));
-    }
-    fs::canonicalize(path).map_err(|error| error.to_string())
-}
-
-fn config_sync_directory(directory: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_SYNC_DIRECTORY_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config sync-directory.".to_owned());
+fn config_yaml_import(file: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_YAML_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config yaml import.".to_owned());
     }
     let vault = config_vault(options)?;
     let passphrase = vault_passphrase(options)?;
-    sync_directory(&vault, &passphrase, directory, option(options, "--confirm"))
+    let configuration = ibkr_flex_core::parse_yaml_configuration(
+        &fs::read_to_string(file).map_err(|error| error.to_string())?,
+    )?;
+    replace_yaml_configuration(&vault, &passphrase, &configuration)?;
+    println!("YAML configuration imported atomically: {file}");
+    Ok(())
 }
 
-/// Makes the store mirror the configuration CSV files currently present in a
-/// directory. It is deliberately separate from additive import because files
-/// removed from input cause corresponding store configurations to be removed.
-fn sync_directory(
+/// Persists the exchange document and its local download projection together.
+/// The derived key is a stable Store address built from public aliases, not an
+/// IBKR or Keronext identifier.
+fn replace_yaml_configuration(
     vault: &EncryptedVault,
     passphrase: &str,
-    directory: &str,
-    confirmation: Option<&str>,
+    configuration: &ibkr_flex_core::YamlConfiguration,
 ) -> Result<()> {
-    let existing = collection_store::load(vault, passphrase)?;
-    let mut entries = fs::read_dir(directory)
-        .map_err(|error| error.to_string())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    entries.sort_by_key(|entry| entry.file_name());
-    let mut imported = Vec::new();
-    for entry in entries {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("csv") {
-            continue;
-        }
-        if path.file_name().and_then(|name| name.to_str()) == Some("workspace.csv") {
-            continue;
-        }
-        let filename = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or("Invalid configuration filename.")?
-            .to_owned();
-        let mut configuration = parse_source_configuration(&path, filename.clone())?;
-        if let Some(current) = existing
-            .iter()
-            .find(|current| current.source_filename == filename)
-        {
-            configuration.uuid = current.uuid.clone();
-        }
-        imported.push(configuration);
-    }
-    if imported.is_empty() {
-        return Err("No configuration CSV found; refusing to empty the store.".to_owned());
-    }
-    validate_unique_flex_queries(&imported)?;
-    let workspace_file = [
-        Path::new(directory).join("workspace.csv"),
-        Path::new(directory)
-            .parent()
-            .map(|parent| parent.join("workspace.csv"))
-            .unwrap_or_else(|| PathBuf::from("workspace.csv")),
-    ]
-    .into_iter()
-    .find(|path| path.is_file());
-    let workspace_rules = if let Some(path) = workspace_file {
-        let rules =
-            parse_workspace_rules(&fs::read_to_string(&path).map_err(|error| error.to_string())?)?;
-        for rule in &rules {
-            if !imported
-                .iter()
-                .any(|configuration| configuration.source_filename == rule.portfolio_file)
-            {
-                return Err(format!(
-                    "Unknown portfolio_file in {}: {}.",
-                    path.display(),
-                    rule.portfolio_file
-                ));
-            }
-        }
-        validate_workspace_rule_paths(&rules)?;
-        Some((path, rules))
-    } else {
-        None
-    };
-    let (workspace_strategy, stored_workspace_rules) =
-        workspace_store::load_rules(vault, passphrase)?;
-    let workspace_changed = workspace_rules
-        .as_ref()
-        .is_some_and(|(_, rules)| *rules != stored_workspace_rules);
-    let additions = imported
-        .iter()
-        .filter(|configuration| {
-            !existing
-                .iter()
-                .any(|current| current.uuid == configuration.uuid)
-        })
-        .map(|configuration| configuration.source_filename.as_str())
-        .collect::<Vec<_>>();
-    let updates = imported
-        .iter()
-        .filter(|configuration| {
-            existing
-                .iter()
-                .find(|current| current.uuid == configuration.uuid)
-                .is_some_and(|current| {
-                    current.account != configuration.account
-                        || current.account_type != configuration.account_type
-                        || current.query_ids != configuration.query_ids
-                })
-        })
-        .map(|configuration| configuration.source_filename.as_str())
-        .collect::<Vec<_>>();
-    let removals = existing
-        .iter()
-        .filter(|current| {
-            !imported
-                .iter()
-                .any(|configuration| configuration.uuid == current.uuid)
-        })
-        .map(|configuration| configuration.source_filename.as_str())
-        .collect::<Vec<_>>();
-    println!("Synchronization preview for {directory}:");
-    println!("Portfolio / Flex Query configurations:");
-    print_sync_files("Add", &additions);
-    print_sync_files("Update", &updates);
-    print_sync_files("Remove", &removals);
-    if let Some((path, rules)) = &workspace_rules {
-        println!(
-            "Workspace rules: {} ({} rule(s) from {})",
-            if workspace_changed {
-                "update"
-            } else {
-                "unchanged"
-            },
-            rules.len(),
-            path.display()
-        );
-    }
-    if additions.is_empty() && updates.is_empty() && removals.is_empty() && !workspace_changed {
-        println!("Store is already synchronized; no changes were applied.");
-        return Ok(());
-    }
-    let prompt = if additions.is_empty() && updates.is_empty() && removals.is_empty() {
-        "Apply the workspace-rule update?".to_owned()
-    } else if workspace_changed {
-        format!(
-            "Apply synchronization of {directory}: add {}, update {}, remove {} configuration(s), and update workspace rules?",
-            additions.len(),
-            updates.len(),
-            removals.len()
-        )
-    } else {
-        format!(
-            "Apply synchronization of {directory}: add {}, update {}, remove {} configuration(s)?",
-            additions.len(),
-            updates.len(),
-            removals.len()
-        )
-    };
-    let confirmed = match confirmation {
-        Some("APPLY") => true,
-        Some(_) => return Err("--confirm must be APPLY.".to_owned()),
-        None => confirm(&prompt, false)?,
-    };
-    if !confirmed {
-        return Err("Synchronization cancelled; no changes were applied.".to_owned());
-    }
+    let (configurations, rules) = yaml_download_projection(configuration)?;
     let mut snapshot = vault
         .snapshot(passphrase)
         .map_err(|_| "The store could not be unlocked.".to_owned())?;
+    let mut stored_configuration = configuration.clone();
+    for workspace in stored_configuration.workspaces.values_mut() {
+        for portfolio in &mut workspace.portfolios {
+            portfolio.flex_token = None;
+        }
+    }
+    yaml_store::replace_in_snapshot(&mut snapshot, &stored_configuration)?;
     collection_store::apply_to_snapshot(
         &mut snapshot,
-        &imported,
+        &configurations,
         SynchronizationStrategy::Replace,
     )?;
-    if let Some((_, rules)) = workspace_rules {
-        workspace_store::replace_rules_in_snapshot(&mut snapshot, workspace_strategy, &rules)?;
-    }
+    workspace_store::replace_rules_in_snapshot(
+        &mut snapshot,
+        ibkr_flex_core::WorkspaceResolutionStrategy::FirstMatch,
+        &rules,
+    )?;
     vault
         .replace_snapshot(snapshot, passphrase)
-        .map_err(|_| "The store could not be replaced atomically.".to_owned())?;
-    println!("Store synchronized atomically from {directory}.");
-    Ok(())
+        .map_err(|_| "The store could not be replaced atomically.".to_owned())
 }
 
-fn print_sync_files(label: &str, files: &[&str]) {
-    if files.is_empty() {
-        println!("{label}: none");
-    } else {
-        println!("{label}: {}", files.join(", "));
+fn yaml_download_projection(
+    configuration: &ibkr_flex_core::YamlConfiguration,
+) -> Result<(
+    Vec<ibkr_flex_core::CollectionConfiguration>,
+    Vec<ibkr_flex_core::WorkspaceRule>,
+)> {
+    let mut configurations = Vec::new();
+    let mut rules = Vec::new();
+    for (workspace, value) in &configuration.workspaces {
+        for portfolio in &value.portfolios {
+            let address = format!("{workspace}:{}", portfolio.alias);
+            let source_filename = format!("{workspace}--{}.yaml", portfolio.alias);
+            configurations.push(ibkr_flex_core::CollectionConfiguration {
+                uuid: address,
+                source_filename: source_filename.clone(),
+                account: portfolio.alias.clone(),
+                account_type: portfolio.portfolio_type.clone(),
+                query_min_dates: BTreeMap::new(),
+                flex_token: portfolio.flex_token.clone(),
+                query_ids: portfolio
+                    .flex_queries
+                    .iter()
+                    .map(|(kind, id)| (kind.clone(), Some(*id)))
+                    .collect(),
+            });
+            rules.push(ibkr_flex_core::WorkspaceRule {
+                workspace: workspace.clone(),
+                path: value.path.clone(),
+                portfolio_file: source_filename,
+            });
+        }
     }
+    validate_unique_flex_queries(&configurations)?;
+    validate_workspace_rule_paths(&rules)?;
+    Ok((configurations, rules))
 }
 
-fn parse_source_configuration(
-    path: &Path,
-    source_filename: String,
-) -> Result<ibkr_flex_core::CollectionConfiguration> {
-    let content = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    if content.starts_with("schema_version,") {
-        let mut configurations = parse_collection_configurations(&content)?;
-        if configurations.len() != 1 {
-            return Err(format!(
-                "{}: expected one account configuration.",
-                path.display()
-            ));
-        }
-        let mut configuration = configurations.remove(0);
-        configuration.source_filename = source_filename;
-        return Ok(configuration);
-    }
-    let mut reader = csv::ReaderBuilder::new()
-        .delimiter(b';')
-        .trim(csv::Trim::All)
-        .from_reader(content.as_bytes());
-    let headers = reader.headers().map_err(|error| error.to_string())?.clone();
-    let column = |name: &str| headers.iter().position(|value| value == name);
-    for required in ["portfolio", "portfolio_type", "flex_query"] {
-        if column(required).is_none() {
-            return Err(format!("{}: missing {required} column.", path.display()));
-        }
-    }
-    let mut account = None;
-    let mut account_type = None;
-    let mut query_ids = BTreeMap::new();
-    let mut uuid = None;
-    let mut token = None;
-    let mut query_min_dates = BTreeMap::new();
-    for (row_index, row) in reader.records().enumerate() {
-        let row =
-            row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
-        let value = |name: &str| {
-            column(name)
-                .and_then(|position| row.get(position))
-                .unwrap_or("")
-                .trim()
-        };
-        let account_value = value("portfolio");
-        let type_value = value("portfolio_type");
-        let query = value("flex_query");
-        let id = (!value("api_key").is_empty())
-            .then(|| value("api_key").parse::<u64>())
-            .transpose()
-            .map_err(|_| {
-                format!(
-                    "{} row {}: api_key must be a positive Flex Query ID.",
-                    path.display(),
-                    row_index + 2
-                )
-            })?;
-        if account_value.is_empty()
-            || !matches!(type_value, "live" | "paper")
-            || !ibkr_flex_core::FLEX_QUERY_TYPES.contains(&query)
-            || id == Some(0)
-        {
-            return Err(format!(
-                "{} row {}: invalid configuration.",
-                path.display(),
-                row_index + 2
-            ));
-        }
-        if account
-            .replace(account_value.to_owned())
-            .as_deref()
-            .is_some_and(|current| current != account_value)
-            || account_type
-                .replace(type_value.to_owned())
-                .as_deref()
-                .is_some_and(|current| current != type_value)
-            || query_ids.insert(query.to_owned(), id).is_some()
-        {
-            return Err(format!(
-                "{} row {}: inconsistent account or duplicate Flex Query.",
-                path.display(),
-                row_index + 2
-            ));
-        }
-        if let Some(position) = column("uuid") {
-            let value = row.get(position).unwrap_or("").trim();
-            if !value.is_empty() {
-                uuid = Some(value.to_owned());
-            }
-        }
-        if let Some(position) = column("flex_token") {
-            let value = row.get(position).unwrap_or("").trim();
-            if !value.is_empty() {
-                token = Some(value.to_owned());
-            }
-        }
-        if let Some(position) = column("min_date") {
-            let value = row.get(position).unwrap_or("").trim();
-            if !value.is_empty() {
-                parse_min_date(value, &format!("{} row {}", path.display(), row_index + 2))?;
-                query_min_dates.insert(query.to_owned(), value.to_owned());
-            }
-        }
-        if let Some(position) = column("is_flex_token") {
-            let value = row.get(position).unwrap_or("").trim();
-            if !value.is_empty() && !matches!(value, "yes" | "no") {
-                return Err(format!(
-                    "{} row {}: is_flex_token must be yes or no.",
-                    path.display(),
-                    row_index + 2
-                ));
-            }
-            if token.is_some() && value == "no" {
-                return Err(format!(
-                    "{} row {}: is_flex_token cannot be no when flex_token is supplied.",
-                    path.display(),
-                    row_index + 2
-                ));
-            }
-        }
-    }
-    Ok(ibkr_flex_core::CollectionConfiguration {
-        uuid: uuid.unwrap_or_else(new_uuid),
-        source_filename,
-        account: account.ok_or("Configuration CSV has no row.")?,
-        account_type: account_type.ok_or("Configuration CSV has no row.")?,
-        query_min_dates,
-        flex_token: token,
-        query_ids,
-    })
-}
-
-fn config_build(options: &[String]) -> Result<()> {
-    const BUILD_OPTIONS: &[&str] = &["--input", "--output", "--vault-file", "--passphrase-env"];
-    if !positional_args(options, BUILD_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config build.".to_owned());
-    }
-    let input = PathBuf::from(option(options, "--input").unwrap_or("conf/flex-queries/input"));
-    let output = PathBuf::from(option(options, "--output").unwrap_or("conf/flex-queries/output"));
-    let vault = config_vault(options)?;
-    let passphrase = vault_passphrase(options)?;
-    let known: BTreeMap<_, _> = collection_store::load(&vault, &passphrase)?
-        .into_iter()
-        .filter(|configuration| !configuration.source_filename.is_empty())
-        .map(|configuration| (configuration.source_filename.clone(), configuration))
-        .collect();
-    fs::create_dir_all(&output).map_err(|error| error.to_string())?;
-    for entry in fs::read_dir(&input).map_err(|error| error.to_string())? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("csv") {
-            continue;
-        }
-        let filename = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or("Invalid input filename.")?
-            .to_owned();
-        let content = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-        let delimiter = if content.lines().next().unwrap_or_default().contains(';') {
-            b';'
-        } else {
-            b','
-        };
-        let mut reader = csv::ReaderBuilder::new()
-            .delimiter(delimiter)
-            .trim(csv::Trim::All)
-            .from_reader(content.as_bytes());
-        let headers = reader.headers().map_err(|error| error.to_string())?.clone();
-        for required in ["portfolio", "portfolio_type", "flex_query"] {
-            if !headers.iter().any(|value| value == required) {
-                return Err(format!("{}: missing {required} column.", path.display()));
-            }
-        }
-        let column = |name: &str| headers.iter().position(|value| value == name);
-        let index = |name: &str| column(name).expect("required column");
-        let mut account = None;
-        let mut account_type = None;
-        let mut query_ids = BTreeMap::new();
-        let mut supplied_uuid = None;
-        let mut token = None;
-        let mut query_min_dates = BTreeMap::new();
-        for (row_index, row) in reader.records().enumerate() {
-            let row =
-                row.map_err(|error| format!("{} row {}: {error}", path.display(), row_index + 2))?;
-            let account_value = row.get(index("portfolio")).unwrap_or("").trim();
-            let type_value = row.get(index("portfolio_type")).unwrap_or("").trim();
-            let query = row.get(index("flex_query")).unwrap_or("").trim();
-            let id = column("api_key")
-                .and_then(|position| row.get(position))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::parse::<u64>)
-                .transpose()
-                .map_err(|_| {
-                    format!(
-                        "{} row {}: api_key must be a positive Flex Query ID.",
-                        path.display(),
-                        row_index + 2
-                    )
-                })?;
-            if account_value.is_empty()
-                || !matches!(type_value, "live" | "paper")
-                || !ibkr_flex_core::FLEX_QUERY_TYPES.contains(&query)
-                || id == Some(0)
-            {
-                return Err(format!(
-                    "{} row {}: invalid account, account_type, Flex Query, or ID.",
-                    path.display(),
-                    row_index + 2
-                ));
-            }
-            if account
-                .replace(account_value.to_owned())
-                .as_deref()
-                .is_some_and(|value| value != account_value)
-                || account_type
-                    .replace(type_value.to_owned())
-                    .as_deref()
-                    .is_some_and(|value| value != type_value)
-                || query_ids.insert(query.to_owned(), id).is_some()
-            {
-                return Err(format!(
-                    "{} row {}: inconsistent account or duplicate Flex Query.",
-                    path.display(),
-                    row_index + 2
-                ));
-            }
-            if let Some(position) = column("uuid") {
-                let value = row.get(position).unwrap_or("").trim();
-                if !value.is_empty() {
-                    supplied_uuid = Some(value.to_owned());
-                }
-            }
-            if let Some(position) = column("flex_token") {
-                let value = row.get(position).unwrap_or("").trim();
-                if !value.is_empty() {
-                    token = Some(value.to_owned());
-                }
-            }
-            if let Some(position) = column("min_date") {
-                let value = row.get(position).unwrap_or("").trim();
-                if !value.is_empty() {
-                    parse_min_date(value, &format!("{} row {}", path.display(), row_index + 2))?;
-                    query_min_dates.insert(query.to_owned(), value.to_owned());
-                }
-            }
-        }
-        let configuration = known.get(&filename).cloned().unwrap_or_else(|| {
-            ibkr_flex_core::CollectionConfiguration {
-                uuid: supplied_uuid.unwrap_or_else(new_uuid),
-                source_filename: filename.clone(),
-                account: account.unwrap_or_default(),
-                account_type: account_type.unwrap_or_default(),
-                query_min_dates,
-                flex_token: token,
-                query_ids,
-            }
-        });
-        let output_file = output.join(&filename);
-        if output_file.exists()
-            && !confirm(&format!("Overwrite {}?", output_file.display()), false)?
-        {
-            continue;
-        }
-        fs::write(
-            &output_file,
-            export_collection_configurations(&[configuration])?,
-        )
-        .map_err(|error| error.to_string())?;
-        println!("Generated: {}", output_file.display());
-    }
-    Ok(())
-}
-
-fn new_uuid() -> String {
-    let value = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("current time")
-        .as_nanos()
-        ^ u128::from(std::process::id());
-    format!(
-        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
-        value >> 96,
-        (value >> 80) & 0xffff,
-        (value >> 64) & 0x0fff,
-        (value >> 48) & 0x0fff,
-        value & 0xffffffffffff
-    )
-}
-
-fn config_import(file: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_IMPORT_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config import.".to_owned());
+fn config_yaml_export(file: &str, options: &[String]) -> Result<()> {
+    if !positional_args(options, CONFIG_YAML_EXPORT_OPTIONS)?.is_empty() {
+        return Err("Unexpected argument for config yaml export.".to_owned());
     }
     let vault = config_vault(options)?;
     let passphrase = vault_passphrase(options)?;
-    let mut imported = parse_collection_configurations(
-        &fs::read_to_string(file).map_err(|error| error.to_string())?,
-    )?;
-    let existing = collection_store::load(&vault, &passphrase)?;
-    let source_filename = Path::new(file)
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or("Invalid configuration filename.")?
-        .to_owned();
-    for configuration in &mut imported {
-        configuration.source_filename = source_filename.clone();
-    }
-    validate_unique_flex_queries(&imported)?;
-    imported.retain(|configuration| {
-        !existing
+    let configuration = yaml_configuration_for_export(
+        &vault,
+        &passphrase,
+        options
             .iter()
-            .any(|current| current.uuid == configuration.uuid)
-    });
-    if imported.is_empty() {
-        println!("No new configuration to import.");
-        return Ok(());
-    }
-    let strategy = match option(options, "--strategy") {
-        Some("merge") => SynchronizationStrategy::Merge,
-        Some("replace") => {
-            return Err("Replacing existing store configurations is not supported.".to_owned());
-        }
-        Some(_) => return Err("--strategy must be merge or replace.".to_owned()),
-        None => match choose(
-            "Strategy",
-            &[
-                "merge — keep absent UUIDs".to_owned(),
-                "replace — remove absent UUIDs".to_owned(),
-                "cancel".to_owned(),
-            ],
-        )? {
-            0 => SynchronizationStrategy::Merge,
-            1 => return Err("Replacing existing store configurations is not supported.".to_owned()),
-            _ => return Ok(()),
-        },
-    };
-    let non_interactive = option(options, "--strategy").is_some();
-    for configuration in &mut imported {
-        if configuration.flex_token.is_none()
-            && !existing
-                .iter()
-                .any(|current| current.uuid == configuration.uuid && current.flex_token.is_some())
-        {
-            if non_interactive {
-                return Err(format!(
-                    "Missing Flex token for {}; complete the CSV or use interactive mode.",
-                    configuration.account
-                ));
-            }
-            let token = secret_prompt(&format!(
-                "Flex token for {} (leave blank to skip)",
-                configuration.account
-            ))?;
-            configuration.flex_token = (!token.is_empty()).then_some(token);
-        }
-    }
-    let preview = preview_synchronization(&existing, &imported, strategy)?;
-    println!(
-        "Summary: {} created, {} modified, {} deleted, {} unchanged, {} missing token(s), {} modified token(s).",
-        preview.creations.len(),
-        preview.modifications.len(),
-        preview.deletions.len(),
-        preview.unchanged.len(),
-        preview.missing_tokens.len(),
-        preview.modified_tokens.len()
-    );
-    let confirmed = match option(options, "--strategy") {
-        Some(_) => option(options, "--confirm") == Some("APPLY"),
-        None => confirm("Apply these changes?", false)?,
-    };
-    if !confirmed {
-        return Err("Import cancelled; no changes were applied.".to_owned());
-    }
-    collection_store::apply(&vault, &passphrase, &imported, strategy)?;
-    println!("Configurations imported atomically.");
+            .any(|option| option == "--include-flex-tokens"),
+    )?;
+    let content = ibkr_flex_core::export_yaml_configuration(&configuration)?;
+    fs::write(file, content).map_err(|error| error.to_string())?;
+    println!("YAML configuration exported: {file}");
     Ok(())
 }
 
-fn config_export(file: &str, options: &[String]) -> Result<()> {
-    if !positional_args(options, CONFIG_EXPORT_OPTIONS)?.is_empty() {
-        return Err("Unexpected argument for config export.".to_owned());
+fn yaml_configuration_for_export(
+    vault: &EncryptedVault,
+    passphrase: &str,
+    include_flex_tokens: bool,
+) -> Result<ibkr_flex_core::YamlConfiguration> {
+    let mut configuration = yaml_store::load(vault, passphrase)?;
+    let tokens = include_flex_tokens
+        .then(|| collection_store::load(vault, passphrase))
+        .transpose()?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| item.flex_token.map(|token| (item.uuid, token)))
+        .collect::<BTreeMap<_, _>>();
+    for (workspace, value) in &mut configuration.workspaces {
+        for portfolio in &mut value.portfolios {
+            portfolio.flex_token = include_flex_tokens
+                .then(|| {
+                    tokens
+                        .get(&format!("{workspace}:{}", portfolio.alias))
+                        .cloned()
+                })
+                .flatten();
+        }
     }
-    let vault = config_vault(options)?;
-    let passphrase = vault_passphrase(options)?;
-    let content = export_collection_configurations(&collection_store::load(&vault, &passphrase)?)?;
-    fs::write(file, content).map_err(|error| error.to_string())?;
-    println!("Configurations exported without Flex tokens: {file}");
-    Ok(())
+    Ok(configuration)
 }
 
 fn config_complete_tokens(options: &[String]) -> Result<()> {
@@ -852,27 +312,21 @@ async fn interactive(args: &[String]) -> Result<()> {
         println!("Encrypted vault created: {}", vault_path.display());
         passphrase
     };
-    if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
-        println!("No configuration in the store; synchronize configuration CSV files first.");
-        interactive_import_directory(&vault, &passphrase)?;
-        if collection_store::load_metadata(&vault, &passphrase)?.is_empty() {
-            return Err("No configuration was imported.".to_owned());
+    match yaml_store::load(&vault, &passphrase) {
+        Ok(_) => {}
+        Err(error) if error == "No YAML configuration is stored." => {
+            println!("No YAML configuration is stored; import one from the menu.");
         }
+        Err(error) => return Err(error),
     }
     loop {
         println!("\nIBKR Flex — menu");
         let action = choose(
             "Choice",
-            &[
-                "Download missing monthly reports (up to 12 months)".to_owned(),
-                "Synchronize configuration CSV files with Store".to_owned(),
-                "Export configurations to CSV files".to_owned(),
-                "Complete missing Flex tokens".to_owned(),
-                "Replace an existing Flex token".to_owned(),
-                "View portfolios, Flex Queries and workspaces".to_owned(),
-                "Validate a CSV against a Flex Query schema".to_owned(),
-                "Exit".to_owned(),
-            ],
+            &INTERACTIVE_MENU_ITEMS
+                .iter()
+                .map(|item| (*item).to_owned())
+                .collect::<Vec<_>>(),
         )?;
         match action {
             0 => {
@@ -891,8 +345,8 @@ async fn interactive(args: &[String]) -> Result<()> {
                 )
                 .await?
             }
-            1 => interactive_import_directory(&vault, &passphrase)?,
-            2 => interactive_export(&vault, &passphrase)?,
+            1 => interactive_yaml_import(&vault, &passphrase)?,
+            2 => interactive_yaml_export(&vault, &passphrase)?,
             3 => complete_missing_tokens(&vault, &passphrase)?,
             4 => replace_existing_flex_token(&vault, &passphrase)?,
             5 => {
@@ -906,6 +360,42 @@ async fn interactive(args: &[String]) -> Result<()> {
             _ => unreachable!("choice is validated"),
         }
     }
+}
+
+fn interactive_yaml_import(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("YAML configuration file (default conf/flex-queries/configuration.yaml)")?;
+    let file = if path.is_empty() {
+        "conf/flex-queries/configuration.yaml"
+    } else {
+        &path
+    };
+    let configuration = ibkr_flex_core::parse_yaml_configuration(
+        &fs::read_to_string(file).map_err(|error| error.to_string())?,
+    )?;
+    replace_yaml_configuration(vault, passphrase, &configuration)?;
+    println!("YAML configuration imported atomically: {file}");
+    Ok(())
+}
+
+fn interactive_yaml_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("YAML output file (default conf/flex-queries/configuration.yaml)")?;
+    let file = if path.is_empty() {
+        "conf/flex-queries/configuration.yaml"
+    } else {
+        &path
+    };
+    if Path::new(file).exists() && !confirm(&format!("Overwrite {file}?"), false)? {
+        return Ok(());
+    }
+    let include_flex_tokens = confirm("Include Flex tokens in the YAML export?", false)?;
+    let configuration = yaml_configuration_for_export(vault, passphrase, include_flex_tokens)?;
+    fs::write(
+        file,
+        ibkr_flex_core::export_yaml_configuration(&configuration)?,
+    )
+    .map_err(|error| error.to_string())?;
+    println!("YAML configuration exported: {file}");
+    Ok(())
 }
 
 fn interactive_validate() {
@@ -934,53 +424,6 @@ fn interactive_validate() {
     if let Err(error) = validate(&[file, "--type".to_owned(), query_type]) {
         eprintln!("Validation failed: {error}");
     }
-}
-
-fn interactive_import_directory(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
-    let path = prompt("Configuration directory (default conf/flex-queries/input)")?;
-    let directory = if path.is_empty() {
-        "conf/flex-queries/input"
-    } else {
-        &path
-    };
-    sync_directory(vault, passphrase, directory, None)
-}
-
-fn interactive_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
-    let path = prompt("Output directory (default conf/flex-queries/output)")?;
-    let output = PathBuf::from(if path.is_empty() {
-        "conf/flex-queries/output"
-    } else {
-        &path
-    });
-    if output.exists() && confirm("Clear output directory before export?", false)? {
-        fs::remove_dir_all(&output).map_err(|error| error.to_string())?;
-    }
-    let include_flex_tokens = confirm("Export Flex tokens?", false)?;
-    fs::create_dir_all(&output).map_err(|error| error.to_string())?;
-    for configuration in collection_store::load(vault, passphrase)? {
-        let filename = if configuration.source_filename.is_empty() {
-            format!("{}.csv", configuration.uuid)
-        } else {
-            configuration.source_filename.clone()
-        };
-        let destination = output.join(filename);
-        if destination.exists()
-            && !confirm(&format!("Overwrite {}?", destination.display()), false)?
-        {
-            continue;
-        }
-        fs::write(
-            &destination,
-            export_collection_configurations_with_flex_tokens(
-                &[configuration],
-                include_flex_tokens,
-            )?,
-        )
-        .map_err(|error| error.to_string())?;
-        println!("Exported: {}", destination.display());
-    }
-    Ok(())
 }
 
 async fn download_missing_months_interactive<C: CredentialStore>(
@@ -2100,6 +1543,10 @@ fn positional_args<'a>(args: &'a [String], allowed_options: &[&str]) -> Result<V
             if !seen_options.insert(argument.as_str()) {
                 return Err(format!("Option provided more than once: {argument}."));
             }
+            if argument == "--include-flex-tokens" {
+                index += 1;
+                continue;
+            }
             let value = args
                 .get(index + 1)
                 .filter(|value| !value.starts_with("--"))
@@ -2288,7 +1735,10 @@ fn last_day(month: Date) -> Date {
 mod tests {
     use super::*;
     use keronext_credentials_core::{CredentialReference, InMemoryCredentialStore, SecretValue};
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     #[test]
     fn parses_month_and_day_date_specs() {
@@ -2412,6 +1862,37 @@ mod tests {
     }
 
     #[test]
+    fn interactive_menu_makes_yaml_the_primary_exchange_format() {
+        assert_eq!(
+            INTERACTIVE_MENU_ITEMS[1..3],
+            [
+                "Import YAML configuration into Store",
+                "Export YAML configuration from Store",
+            ]
+        );
+    }
+
+    #[test]
+    fn yaml_projection_uses_workspace_and_portfolio_aliases_as_store_addresses() {
+        let root =
+            std::env::temp_dir().join(format!("ibkr-flex-yaml-projection-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let yaml = format!(
+            "schema_version: 1\nworkspaces:\n  personal:\n    path: {}\n    portfolios:\n      - alias: cto\n        portfolio_type: live\n        flex_queries:\n          cash: 42\n        flex_token: test-secret\n",
+            root.display()
+        );
+        let configuration = ibkr_flex_core::parse_yaml_configuration(&yaml).unwrap();
+
+        let (configurations, rules) = yaml_download_projection(&configuration).unwrap();
+
+        assert_eq!(configurations[0].uuid, "personal:cto");
+        assert_eq!(configurations[0].source_filename, "personal--cto.yaml");
+        assert_eq!(configurations[0].flex_token.as_deref(), Some("test-secret"));
+        assert_eq!(rules[0].path, root.display().to_string());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn recognizes_the_ibkr_no_statement_response() {
         assert!(is_statement_unavailable(
             "IBKR SendRequest : Statement is not available."
@@ -2501,66 +1982,6 @@ mod tests {
             destination,
             PathBuf::from("data/perso/flex/cash/2026/flex.1190417.Cash.20261101.20261130.csv")
         );
-    }
-
-    #[test]
-    fn synchronizing_directory_removes_a_deleted_source_from_the_store() {
-        let directory = std::env::temp_dir().join(format!(
-            "ibkr-flex-sync-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&directory).unwrap();
-        let vault_path = directory.join("vault.secrets");
-        let vault = EncryptedVault::with_kdf(
-            &vault_path,
-            keronext_vault_core::KdfParameters {
-                memory_kib: 8,
-                iterations: 1,
-                parallelism: 1,
-            },
-        )
-        .unwrap();
-        vault.initialize("passphrase").unwrap();
-        let options = || {
-            vec![
-                "--vault-file".to_owned(),
-                vault_path.display().to_string(),
-                "--passphrase-env".to_owned(),
-                "TEST_SYNC_PASSPHRASE".to_owned(),
-                "--confirm".to_owned(),
-                "APPLY".to_owned(),
-            ]
-        };
-        unsafe { std::env::set_var("TEST_SYNC_PASSPHRASE", "passphrase") };
-        fs::write(
-            directory.join("a.csv"),
-            "portfolio;portfolio_type;flex_query;api_key;min_date\na;live;cash;1;20260115\n",
-        )
-        .unwrap();
-        config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
-        assert_eq!(
-            collection_store::load(&vault, "passphrase").unwrap()[0]
-                .query_min_dates
-                .get("cash")
-                .map(String::as_str),
-            Some("20260115")
-        );
-        fs::remove_file(directory.join("a.csv")).unwrap();
-        fs::write(
-            directory.join("b.csv"),
-            "portfolio;portfolio_type;flex_query;api_key\nb;live;cash;2\n",
-        )
-        .unwrap();
-        config_sync_directory(directory.to_str().unwrap(), &options()).unwrap();
-        let configurations = collection_store::load(&vault, "passphrase").unwrap();
-        assert_eq!(configurations.len(), 1);
-        assert_eq!(configurations[0].source_filename, "b.csv");
-        unsafe { std::env::remove_var("TEST_SYNC_PASSPHRASE") };
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -1,3 +1,3 @@
-schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token
+schema_version,uuid,account,account_type,flex_token,flex_query,flex_query_id,is_flex_token
 1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,<FLEX_TOKEN>,cash,100000001,yes
 1,550e8400-e29b-41d4-a716-446655440000,Portefeuille démo,live,<FLEX_TOKEN>,trades,100000009,yes

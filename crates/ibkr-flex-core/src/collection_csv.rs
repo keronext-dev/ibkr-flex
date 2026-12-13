@@ -21,7 +21,7 @@ pub const COLLECTION_CONFIGURATION_COLUMNS: [&str; 9] = [
     "min_date",
     "flex_token",
     "flex_query",
-    "api_key",
+    "flex_query_id",
     "is_flex_token",
 ];
 
@@ -152,6 +152,27 @@ pub fn validate_unique_flex_queries(configurations: &[CollectionConfiguration]) 
     Ok(())
 }
 
+/// Rejects two distinct portfolio UUIDs whose names differ only by case or
+/// surrounding whitespace. The UUID remains the technical identifier, while
+/// the name is a user-facing key that must be unambiguous for later Keronext
+/// registration and export workflows.
+pub fn validate_unique_portfolio_names(configurations: &[CollectionConfiguration]) -> Result<()> {
+    let mut names = BTreeMap::<String, (&str, &str)>::new();
+    for configuration in configurations {
+        let normalized = configuration.account.trim().to_lowercase();
+        if let Some((uuid, name)) =
+            names.insert(normalized, (&configuration.uuid, &configuration.account))
+            && uuid != configuration.uuid
+        {
+            return Err(format!(
+                "Duplicate portfolio name (case-insensitive): {} ({}) conflicts with {name} ({uuid}).",
+                configuration.account, configuration.uuid
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn index_by_uuid(
     configurations: &[CollectionConfiguration],
 ) -> Result<BTreeMap<String, &CollectionConfiguration>> {
@@ -184,6 +205,17 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         .map_err(|error| format!("Invalid configuration CSV: {error}"))?
         .clone();
     let expected = COLLECTION_CONFIGURATION_COLUMNS.as_slice();
+    let legacy_expected = [
+        "schema_version",
+        "uuid",
+        "portfolio",
+        "portfolio_type",
+        "min_date",
+        "flex_token",
+        "flex_query",
+        "api_key",
+        "is_flex_token",
+    ];
     let legacy_api_key_status = [
         "schema_version",
         "uuid",
@@ -214,6 +246,7 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         "api_key",
     ];
     if header.iter().collect::<Vec<_>>() != expected
+        && header.iter().collect::<Vec<_>>() != legacy_expected
         && header.iter().collect::<Vec<_>>() != legacy_api_key_status
         && header.iter().collect::<Vec<_>>() != legacy_without_min_date
         && header.iter().collect::<Vec<_>>() != legacy_without_min_date_or_status
@@ -263,13 +296,23 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         if !FLEX_QUERY_TYPES.contains(&query) {
             return Err(format!("Row {}: unknown Flex Query: {query}.", row + 2));
         }
-        let query_id = (!value("api_key").is_empty())
-            .then(|| value("api_key").parse::<u64>())
+        let query_id_column = if header.iter().any(|column| column == "flex_query_id") {
+            "flex_query_id"
+        } else {
+            "api_key"
+        };
+        let query_id = (!value(query_id_column).is_empty())
+            .then(|| value(query_id_column).parse::<u64>())
             .transpose()
-            .map_err(|_| format!("Row {}: api_key must be a positive Flex Query ID.", row + 2))?;
+            .map_err(|_| {
+                format!(
+                    "Row {}: flex_query_id must be a positive Flex Query ID.",
+                    row + 2
+                )
+            })?;
         if query_id == Some(0) {
             return Err(format!(
-                "Row {}: api_key must be a positive Flex Query ID.",
+                "Row {}: flex_query_id must be a positive Flex Query ID.",
                 row + 2
             ));
         }
@@ -311,7 +354,9 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
             entry.query_min_dates.insert(query.to_owned(), min_date);
         }
     }
-    Ok(configurations.into_values().collect())
+    let configurations = configurations.into_values().collect::<Vec<_>>();
+    validate_unique_portfolio_names(&configurations)?;
+    Ok(configurations)
 }
 
 pub fn export_collection_configurations(
@@ -396,8 +441,7 @@ fn is_valid_compact_date(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const HEADER: &str =
-        "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key,is_flex_token";
+    const HEADER: &str = "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,flex_query_id,is_flex_token";
     const LEGACY_HEADER: &str =
         "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key";
     #[test]
@@ -412,9 +456,22 @@ mod tests {
         assert!(configuration.flex_token.is_none());
         assert_eq!(configuration.query_ids["trades"], Some(20));
     }
+
+    #[test]
+    fn accepts_the_legacy_api_key_column_as_a_flex_query_id() {
+        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,api_key,is_flex_token";
+        let row = "1,550e8400-e29b-41d4-a716-446655440000,Demo,live,,,cash,10,no";
+
+        let configuration = parse_collection_configurations(&format!("{header}\n{row}"))
+            .unwrap()
+            .pop()
+            .unwrap();
+
+        assert_eq!(configuration.query_ids["cash"], Some(10));
+    }
     #[test]
     fn preserves_and_validates_the_optional_minimum_date() {
-        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,api_key,is_flex_token";
+        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,flex_query_id,is_flex_token";
         let row = "1,550e8400-e29b-41d4-a716-446655440000,Demo,live,20260228,,cash,10,no";
         let configuration = parse_collection_configurations(&format!("{header}\n{row}"))
             .unwrap()
@@ -529,5 +586,27 @@ mod tests {
             ..base.clone()
         };
         assert!(validate_unique_flex_queries(&[base, same_name]).is_err());
+    }
+
+    #[test]
+    fn rejects_portfolio_names_that_differ_only_by_case() {
+        let first = CollectionConfiguration {
+            uuid: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "one.csv".to_owned(),
+            account: "Accounting.CTO".to_owned(),
+            account_type: "live".to_owned(),
+            query_min_dates: BTreeMap::new(),
+            flex_token: None,
+            query_ids: BTreeMap::from([("cash".to_owned(), Some(10))]),
+        };
+        let second = CollectionConfiguration {
+            uuid: "650e8400-e29b-41d4-a716-446655440000".to_owned(),
+            source_filename: "two.csv".to_owned(),
+            account: "  accounting.cto  ".to_owned(),
+            query_ids: BTreeMap::from([("trades".to_owned(), Some(20))]),
+            ..first.clone()
+        };
+
+        assert!(validate_unique_portfolio_names(&[first, second]).is_err());
     }
 }

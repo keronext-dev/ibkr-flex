@@ -44,6 +44,12 @@ impl SecretValue {
     pub fn expose(self) -> String {
         self.0
     }
+
+    /// Borrows the secret for adapters that must deserialize an already-owned
+    /// value without moving it out of their storage snapshot.
+    pub fn expose_ref(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Debug for SecretValue {

@@ -1,2 +1,2 @@
-schema_version,uuid,account,account_type,flex_token,flex_query,api_key,is_flex_token
+schema_version,uuid,account,account_type,flex_token,flex_query,flex_query_id,is_flex_token
 1,,,,,,

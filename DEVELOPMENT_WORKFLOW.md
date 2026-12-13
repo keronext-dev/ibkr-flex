@@ -33,28 +33,24 @@ merge*, puis supprimer la branche distante. Ne pas pousser directement sur
   x86_64 et macOS ARM64 ; macOS est optionnel afin de ne pas attendre
   inutilement un runner macOS pendant le développement ou la publication ;
 - `release.yml` : packaging et publication sur un tag `v*` dont le commit est
-  atteignable depuis `main`. Une relance manuelle cible explicitement un tag
-  existant et compile toujours son commit, indépendamment de la branche choisie
-  dans l'interface GitHub.
+  atteignable depuis `main`. Une reprise rejoue l'exécution existante du tag et
+  compile toujours son commit immuable.
 
 ## Reprise d'une publication de release
 
 Si une publication échoue après la création du tag, ne pas supprimer ni
-recréer ce tag. Dans **Actions → Release → Run workflow**, sélectionner une
-branche contenant le workflow corrigé (normalement `main`) et renseigner le
-tag existant, par exemple `v0.1.0-alpha.2`. Le workflow vérifie l'existence du
-tag, son accessibilité depuis `main` et la concordance avec la version du
-paquet avant de reconstruire ce commit. Il ne peut reprendre qu'une release
-absente ou encore en brouillon ; une release déjà publiée reste protégée.
+recréer ce tag. Dans **Actions → Release**, ouvrir l'exécution du tag concerné
+et utiliser **Re-run all jobs**. Cette reprise conserve exactement le même tag
+et le même commit ; elle ne prend pas un tag arbitraire depuis une entrée
+manuelle. Une release déjà publiée reste protégée.
 
 Les jobs de release ne restaurent ni n'écrivent de cache Cargo : une
 publication est volontairement plus lente afin de ne pas consommer un cache
-accessible depuis des branches de travail. Le tag manuel reste une entrée non
-fiable pour l'analyse statique, mais il est refusé avant toute compilation s'il
-n'existe pas, si son commit n'est pas atteignable depuis `main`, ou si la
-version du paquet ne lui correspond pas. Les alertes CodeQL restantes de type
-`actions/cache-poisoning/poisonable-step` peuvent être fermées avec cette
-justification après vérification que ces trois contrôles sont inchangés.
+accessible depuis des branches de travail. Les workflows CI et Build n'utilisent
+pas de cache explicite : cette séparation évite qu'une exécution de PR puisse
+influencer une exécution protégée. Le tag déclencheur est immuable et provient
+exclusivement de `push.tags`; son commit doit être atteignable depuis `main` et
+sa version doit correspondre exactement au paquet avant toute compilation.
 
 Les workflows de PR et de `main` annulent leur exécution devenue obsolète
 lorsqu'un commit plus récent arrive. Les branches de travail ne déclenchent pas

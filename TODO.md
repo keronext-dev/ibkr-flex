@@ -37,13 +37,20 @@
   déclenchable manuellement seul. Les pushes de
   branches de travail sont
   supprimés pour éviter les doublons avec les PR.
-- [x] Ajouter une release en deux temps déclenchée par tag, relançable
-  manuellement sur un tag existant : elle vérifie que le commit tagué est issu
+- [x] Ajouter une release en deux temps déclenchée par tag, relançable depuis
+  l'exécution du tag existant : elle vérifie que le commit tagué est issu
   de `main`, valide et archive les binaires, puis publie seulement après succès
   de toute la matrice P0 et des checksums SHA-256. Une release existante doit
   être un brouillon ; aucun asset n'est écrasé silencieusement. La publication
   configure explicitement le dépôt GitHub CLI, sans checkout ni cache Cargo
   inutiles.
+- [x] Standardiser le cycle de version manuel : scripts portables de préparation
+  de release, tag local annoté et initialisation explicite du prochain
+  `-SNAPSHOT`, accompagnés de `RELEASE.md`. La pipeline refuse désormais une
+  version `SNAPSHOT` et rejoue formatage, Clippy et tests sur le commit tagué
+  avant les builds et la publication. Les scripts synchronisent la version du
+  paquet racine dans `Cargo.lock` et refusent tout commit si elle diffère de
+  `Cargo.toml`; vérifié par les scénarios de scripts de release.
 - [x] Run all pinned GitHub-maintained workflow actions on Node.js 24:
   checkout v7.0.1, cache v6.1.0, upload-artifact v7.0.2, and
   download-artifact v8.0.0. Every SHA is annotated with its semantic version.
@@ -86,6 +93,32 @@
 
 ## Configuration locale
 
+- [x] Raccorder la projection YAML V1 au Store chiffré : `config yaml import`
+  et `config yaml export` lisent et écrivent atomiquement le document complet,
+  en préservant les extensions Keronext opaques sans leur attribuer de
+  sémantique. Un import YAML reconstruit atomiquement la projection locale de
+  téléchargement à partir des chemins de workspace ; les commandes et le menu
+  de configuration CSV sont retirés. Vérifié par les tests de
+  `ibkr-flex-core` et `ibkr-flex-cli`.
+
+- [x] Renommer le champ CSV historique `api_key` en `flex_query_id` : les
+  exports, templates et diagnostics emploient le nom non ambigu ; les imports
+  acceptent encore `api_key` comme alias de migration, sans jamais le traiter
+  comme un secret. Vérifié par les tests de `ibkr-flex-core` et de la CLI.
+
+- [x] Introduire le contrat YAML V1 partagé avec la CLI Keronext dans
+  `ibkr-flex-core` : validation de la projection publique, conservation
+  sémantique des extensions opaques (notamment `keronext`) et rendu
+  déterministe par alias de portefeuille. Les commandes CSV restent
+  compatibles pendant la transition. Vérifié par `cargo test -p ibkr-flex-core`.
+
+- [x] Garantir l'unicité des noms de portefeuille dans le socle public
+  `ibkr-flex-core`, par comparaison insensible à la casse et aux espaces
+  périphériques. Les imports et synchronisations valident l'état final avant
+  toute écriture atomique et refusent deux UUID distincts portant le même nom ;
+  le Store demeure inchangé en cas de refus. Vérifié par
+  `cargo test -p ibkr-flex-core`, `cargo test -p ibkr-flex-cli --lib` et
+  `cargo clippy --workspace --all-targets -- -D warnings`.
 - [x] Commencer le modèle alpha multi-workspace dans le coffre chiffré
   transitoire : CSV explicite `workspace;portfolio;environment;query_type;query_id;token`,
   clé logique `(workspace, portfolio)`, chemins locaux séparés du CSV, refus
