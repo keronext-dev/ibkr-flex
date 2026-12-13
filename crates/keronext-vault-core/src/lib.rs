@@ -1,20 +1,16 @@
 //! Local vault storage contracts.
 //!
-//! `PlaintextVault` is a deliberately insecure migration backend. It exists
-//! only until the KDBX backend has passed the qualification in Keronext ADRs;
-//! callers must opt into it explicitly and must never use it for production
-//! secrets.
+//! `PlaintextVault` is a deliberately insecure development backend. Callers
+//! must opt into it explicitly and must never use it for production secrets.
 
-use aes_gcm::{
-    Aes256Gcm, Nonce,
-    aead::{Aead, KeyInit, Payload},
+use keepass::{
+    DatabaseKey,
+    config::{DatabaseConfig, KdfConfig},
+    db::{Database, fields},
 };
-use argon2::{Algorithm, Argon2, Params, Version};
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use keronext_credentials_core::{
     CredentialError, CredentialReference, CredentialStore, SecretValue,
 };
-use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -92,12 +88,11 @@ struct PlaintextDocument {
     entries: BTreeMap<String, String>,
 }
 
-const ENCRYPTED_FORMAT: &str = "keronext-secret-vault";
-const ENCRYPTED_VERSION: u8 = 1;
-const ENCRYPTED_AAD: &[u8] = b"keronext-vault-core:encrypted-v1";
+const CONFIGURATION_ENTRY: &str = "configuration";
+const YAML_FIELD: &str = "yaml";
 
-/// Parameters stored next to the ciphertext so that a future version can
-/// retain the ability to unlock older vaults. They are not secrets.
+/// KDBX Argon2id parameters. They are deliberately part of the vault facade,
+/// rather than exposed by callers to the underlying KDBX implementation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct KdfParameters {
     pub memory_kib: u32,
@@ -115,23 +110,11 @@ impl Default for KdfParameters {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct EncryptedDocument {
-    format: String,
-    version: u8,
-    kdf: String,
-    memory_kib: u32,
-    iterations: u32,
-    parallelism: u32,
-    salt_base64: String,
-    nonce_base64: String,
-    ciphertext_base64: String,
-}
-
-/// Password-encrypted vault using Argon2id and AES-256-GCM.
+/// Password-encrypted KDBX 4.1 vault.
 ///
-/// It is intentionally a small, versioned transition format. KDBX remains the
-/// target interoperable format once its Rust implementation has been qualified.
+/// This is the stable local-storage facade used by the CLI. Its application
+/// API deliberately does not expose the KDBX crate, so its implementation can
+/// evolve without changing configuration or collection workflows.
 pub struct EncryptedVault {
     path: PathBuf,
     kdf: KdfParameters,
@@ -154,12 +137,33 @@ impl EncryptedVault {
     }
 
     pub fn with_kdf(path: impl Into<PathBuf>, kdf: KdfParameters) -> Result<Self, VaultError> {
-        Params::new(kdf.memory_kib, kdf.iterations, kdf.parallelism, Some(32))
-            .map_err(|_| VaultError::InvalidDocument)?;
+        if kdf.memory_kib == 0 || kdf.iterations == 0 || kdf.parallelism == 0 {
+            return Err(VaultError::InvalidDocument);
+        }
         Ok(Self {
             path: path.into(),
             kdf,
         })
+    }
+
+    /// Path of the single rollback copy retained before each successful vault
+    /// replacement. The backup remains password-encrypted KDBX data.
+    pub fn backup_path(&self) -> PathBuf {
+        backup_path(&self.path)
+    }
+
+    /// Restores the most recent on-disk rollback copy after first verifying
+    /// that it unlocks with the supplied passphrase. The current vault becomes
+    /// the next rollback copy, so recovery itself is also reversible.
+    pub fn restore_backup(&self, passphrase: &str) -> Result<(), VaultError> {
+        let _lock = VaultLock::acquire(&self.path)?;
+        let backup = fs::read(self.backup_path()).map_err(|_| VaultError::NotFound)?;
+        Database::open(
+            &mut backup.as_slice(),
+            DatabaseKey::new().with_password(passphrase),
+        )
+        .map_err(|_| VaultError::UnlockFailed)?;
+        atomic_write(&self.path, &backup)
     }
 
     /// Creates an empty encrypted vault. This is deliberately separate from
@@ -269,86 +273,63 @@ impl EncryptedVault {
             }
             Err(_) => return Err(VaultError::Io),
         };
-        let envelope: EncryptedDocument =
-            toml::from_str(std::str::from_utf8(&bytes).map_err(|_| VaultError::UnlockFailed)?)
-                .map_err(|_| VaultError::UnlockFailed)?;
-        if envelope.format != ENCRYPTED_FORMAT
-            || envelope.version != ENCRYPTED_VERSION
-            || envelope.kdf != "argon2id"
-        {
-            return Err(VaultError::UnlockFailed);
-        }
-        let salt = BASE64
-            .decode(envelope.salt_base64)
-            .map_err(|_| VaultError::UnlockFailed)?;
-        let nonce = BASE64
-            .decode(envelope.nonce_base64)
-            .map_err(|_| VaultError::UnlockFailed)?;
-        let ciphertext = BASE64
-            .decode(envelope.ciphertext_base64)
-            .map_err(|_| VaultError::UnlockFailed)?;
-        if salt.len() != 16 || nonce.len() != 12 {
-            return Err(VaultError::UnlockFailed);
-        }
-        let key = derive_key(
-            passphrase,
-            &salt,
-            KdfParameters {
-                memory_kib: envelope.memory_kib,
-                iterations: envelope.iterations,
-                parallelism: envelope.parallelism,
-            },
-        )
-        .map_err(|_| VaultError::UnlockFailed)?;
-        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| VaultError::UnlockFailed)?;
-        let plaintext = cipher
-            .decrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: &ciphertext,
-                    aad: ENCRYPTED_AAD,
-                },
-            )
-            .map_err(|_| VaultError::UnlockFailed)?;
-        toml::from_str(std::str::from_utf8(&plaintext).map_err(|_| VaultError::UnlockFailed)?)
-            .map_err(|_| VaultError::UnlockFailed)
+        let key = DatabaseKey::new().with_password(passphrase);
+        let database =
+            Database::open(&mut bytes.as_slice(), key).map_err(|_| VaultError::UnlockFailed)?;
+        let mut entries = BTreeMap::new();
+        collect_entries(&database, &mut entries)?;
+        Ok(PlaintextDocument { entries })
     }
 
     fn write(&self, document: &PlaintextDocument, passphrase: &str) -> Result<(), VaultError> {
-        let plaintext = toml::to_string(document).map_err(|_| VaultError::InvalidDocument)?;
-        let mut salt = [0_u8; 16];
-        let mut nonce = [0_u8; 12];
-        OsRng.fill_bytes(&mut salt);
-        OsRng.fill_bytes(&mut nonce);
-        let key = derive_key(passphrase, &salt, self.kdf)?;
-        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| VaultError::Io)?;
-        let ciphertext = cipher
-            .encrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: plaintext.as_bytes(),
-                    aad: ENCRYPTED_AAD,
-                },
-            )
-            .map_err(|_| VaultError::Io)?;
-        let envelope = EncryptedDocument {
-            format: ENCRYPTED_FORMAT.to_owned(),
-            version: ENCRYPTED_VERSION,
-            kdf: "argon2id".to_owned(),
-            memory_kib: self.kdf.memory_kib,
-            iterations: self.kdf.iterations,
+        let mut config = DatabaseConfig::default();
+        config.kdf_config = KdfConfig::Argon2id {
+            memory: u64::from(self.kdf.memory_kib) * 1024,
+            iterations: u64::from(self.kdf.iterations),
             parallelism: self.kdf.parallelism,
-            salt_base64: BASE64.encode(salt),
-            nonce_base64: BASE64.encode(nonce),
-            ciphertext_base64: BASE64.encode(ciphertext),
+            version: argon2::Version::Version13,
         };
-        atomic_write(
-            &self.path,
-            toml::to_string(&envelope)
-                .map_err(|_| VaultError::InvalidDocument)?
-                .as_bytes(),
-        )
+        let mut database = Database::with_config(config);
+        {
+            let mut root = database.root_mut();
+            for (reference, value) in &document.entries {
+                let mut entry = root.add_entry();
+                entry.set_unprotected(fields::TITLE, reference);
+                if reference == CONFIGURATION_ENTRY {
+                    entry.set_unprotected(YAML_FIELD, value);
+                } else {
+                    entry.set_protected(fields::PASSWORD, value);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        database
+            .save(&mut bytes, &DatabaseKey::new().with_password(passphrase))
+            .map_err(|_| VaultError::Io)?;
+        atomic_write(&self.path, &bytes)
     }
+}
+
+fn collect_entries(
+    database: &Database,
+    entries: &mut BTreeMap<String, String>,
+) -> Result<(), VaultError> {
+    for entry in database.iter_all_entries() {
+        let title = entry
+            .get(fields::TITLE)
+            .ok_or(VaultError::InvalidDocument)?;
+        let value = if title == CONFIGURATION_ENTRY {
+            entry.get(YAML_FIELD).ok_or(VaultError::InvalidDocument)?
+        } else {
+            entry
+                .get(fields::PASSWORD)
+                .ok_or(VaultError::InvalidDocument)?
+        };
+        if entries.insert(title.to_owned(), value.to_owned()).is_some() {
+            return Err(VaultError::InvalidDocument);
+        }
+    }
+    Ok(())
 }
 
 impl CredentialStore for UnlockedVault<'_, '_> {
@@ -359,28 +340,30 @@ impl CredentialStore for UnlockedVault<'_, '_> {
     }
 }
 
-fn derive_key(
-    passphrase: &str,
-    salt: &[u8],
-    parameters: KdfParameters,
-) -> Result<[u8; 32], VaultError> {
-    let params = Params::new(
-        parameters.memory_kib,
-        parameters.iterations,
-        parameters.parallelism,
-        Some(32),
-    )
-    .map_err(|_| VaultError::InvalidDocument)?;
-    let mut key = [0_u8; 32];
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(passphrase.as_bytes(), salt, &mut key)
-        .map_err(|_| VaultError::Io)?;
-    Ok(key)
-}
-
 fn atomic_write(path: &Path, content: &[u8]) -> Result<(), VaultError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|_| VaultError::Io)?;
+    if path.exists() {
+        atomic_replace(
+            &backup_path(path),
+            &fs::read(path).map_err(|_| VaultError::Io)?,
+        )?;
+    }
+    atomic_replace(path, content)
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("vault");
+    path.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{file_name}.bak"))
+}
+
+fn atomic_replace(path: &Path, content: &[u8]) -> Result<(), VaultError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let temporary = parent.join(format!(
         ".{}.{}.tmp",
         path.file_name().and_then(|n| n.to_str()).unwrap_or("vault"),
@@ -560,14 +543,77 @@ mod tests {
             vault.get(&reference, "correct horse").unwrap().expose(),
             "secret-on-disk"
         );
-        assert!(
-            !fs::read_to_string(&file)
-                .unwrap()
-                .contains("secret-on-disk")
-        );
+        assert!(!String::from_utf8_lossy(&fs::read(&file).unwrap()).contains("secret-on-disk"));
         assert_eq!(
             vault.get(&reference, "wrong horse").unwrap_err(),
             VaultError::UnlockFailed
+        );
+        let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn kdbx_v41_uses_the_documented_configuration_and_token_shape() {
+        let file = path("kdbx-shape.kdbx");
+        let _ = fs::remove_file(&file);
+        let vault = EncryptedVault::with_kdf(
+            &file,
+            KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let mut snapshot = BTreeMap::new();
+        snapshot.insert(
+            "configuration".to_owned(),
+            SecretValue::new("schema_version: 1.0.1\n"),
+        );
+        snapshot.insert(
+            "flex-token:550e8400-e29b-41d4-a716-446655440000".to_owned(),
+            SecretValue::new("secret-token"),
+        );
+        vault.replace_snapshot(snapshot, "passphrase").unwrap();
+
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(&bytes[..4], &[0x03, 0xd9, 0xa2, 0x9a]);
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            0xb54b_fb67
+        );
+        assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(bytes[10..12].try_into().unwrap()), 4);
+        let database = Database::open(
+            &mut bytes.as_slice(),
+            DatabaseKey::new().with_password("passphrase"),
+        )
+        .unwrap();
+        let configuration = database
+            .iter_all_entries()
+            .find(|entry| entry.get(fields::TITLE) == Some("configuration"))
+            .unwrap();
+        assert_eq!(
+            configuration.get(YAML_FIELD),
+            Some("schema_version: 1.0.1\n")
+        );
+        assert!(
+            configuration
+                .fields
+                .get(YAML_FIELD)
+                .is_some_and(|item| !item.is_protected())
+        );
+        let token = database
+            .iter_all_entries()
+            .find(|entry| {
+                entry.get(fields::TITLE) == Some("flex-token:550e8400-e29b-41d4-a716-446655440000")
+            })
+            .unwrap();
+        assert_eq!(token.get(fields::PASSWORD), Some("secret-token"));
+        assert!(
+            token
+                .fields
+                .get(fields::PASSWORD)
+                .is_some_and(|item| item.is_protected())
         );
         let _ = fs::remove_file(file);
     }
@@ -723,5 +769,43 @@ mod tests {
             "new-secret"
         );
         let _ = fs::remove_file(file);
+    }
+
+    #[test]
+    fn encrypted_vault_restores_the_previous_atomic_backup() {
+        let file = path("restore-backup.kdbx");
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(backup_path(&file));
+        let vault = EncryptedVault::with_kdf(
+            &file,
+            KdfParameters {
+                memory_kib: 8,
+                iterations: 1,
+                parallelism: 1,
+            },
+        )
+        .unwrap();
+        let old = CredentialReference::parse("vault:old").unwrap();
+        let new = CredentialReference::parse("vault:new").unwrap();
+        vault
+            .put(&old, SecretValue::new("old-secret"), "passphrase")
+            .unwrap();
+        vault
+            .put(&new, SecretValue::new("new-secret"), "passphrase")
+            .unwrap();
+        assert!(vault.backup_path().exists());
+
+        vault.restore_backup("passphrase").unwrap();
+
+        assert_eq!(
+            vault.get(&old, "passphrase").unwrap().expose(),
+            "old-secret"
+        );
+        assert_eq!(
+            vault.get(&new, "passphrase").unwrap_err(),
+            VaultError::NotFound
+        );
+        let _ = fs::remove_file(file);
+        let _ = fs::remove_file(vault.backup_path());
     }
 }

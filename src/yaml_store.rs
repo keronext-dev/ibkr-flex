@@ -8,7 +8,7 @@ use ibkr_flex_core::{YamlConfiguration, export_yaml_configuration, parse_yaml_co
 use keronext_credentials_core::SecretValue;
 use keronext_vault_core::EncryptedVault;
 
-const YAML_CONFIGURATION_REFERENCE: &str = "vault:ibkr-flex-yaml-configuration";
+const YAML_CONFIGURATION_REFERENCE: &str = "configuration";
 
 pub fn replace(
     vault: &EncryptedVault,
