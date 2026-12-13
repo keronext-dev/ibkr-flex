@@ -21,7 +21,7 @@ pub const COLLECTION_CONFIGURATION_COLUMNS: [&str; 9] = [
     "min_date",
     "flex_token",
     "flex_query",
-    "api_key",
+    "flex_query_id",
     "is_flex_token",
 ];
 
@@ -205,6 +205,17 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         .map_err(|error| format!("Invalid configuration CSV: {error}"))?
         .clone();
     let expected = COLLECTION_CONFIGURATION_COLUMNS.as_slice();
+    let legacy_expected = [
+        "schema_version",
+        "uuid",
+        "portfolio",
+        "portfolio_type",
+        "min_date",
+        "flex_token",
+        "flex_query",
+        "api_key",
+        "is_flex_token",
+    ];
     let legacy_api_key_status = [
         "schema_version",
         "uuid",
@@ -235,6 +246,7 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         "api_key",
     ];
     if header.iter().collect::<Vec<_>>() != expected
+        && header.iter().collect::<Vec<_>>() != legacy_expected
         && header.iter().collect::<Vec<_>>() != legacy_api_key_status
         && header.iter().collect::<Vec<_>>() != legacy_without_min_date
         && header.iter().collect::<Vec<_>>() != legacy_without_min_date_or_status
@@ -284,13 +296,23 @@ pub fn parse_collection_configurations(content: &str) -> Result<Vec<CollectionCo
         if !FLEX_QUERY_TYPES.contains(&query) {
             return Err(format!("Row {}: unknown Flex Query: {query}.", row + 2));
         }
-        let query_id = (!value("api_key").is_empty())
-            .then(|| value("api_key").parse::<u64>())
+        let query_id_column = if header.iter().any(|column| column == "flex_query_id") {
+            "flex_query_id"
+        } else {
+            "api_key"
+        };
+        let query_id = (!value(query_id_column).is_empty())
+            .then(|| value(query_id_column).parse::<u64>())
             .transpose()
-            .map_err(|_| format!("Row {}: api_key must be a positive Flex Query ID.", row + 2))?;
+            .map_err(|_| {
+                format!(
+                    "Row {}: flex_query_id must be a positive Flex Query ID.",
+                    row + 2
+                )
+            })?;
         if query_id == Some(0) {
             return Err(format!(
-                "Row {}: api_key must be a positive Flex Query ID.",
+                "Row {}: flex_query_id must be a positive Flex Query ID.",
                 row + 2
             ));
         }
@@ -419,8 +441,7 @@ fn is_valid_compact_date(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const HEADER: &str =
-        "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key,is_flex_token";
+    const HEADER: &str = "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,flex_query_id,is_flex_token";
     const LEGACY_HEADER: &str =
         "schema_version,uuid,portfolio,portfolio_type,flex_token,flex_query,api_key";
     #[test]
@@ -435,9 +456,22 @@ mod tests {
         assert!(configuration.flex_token.is_none());
         assert_eq!(configuration.query_ids["trades"], Some(20));
     }
+
+    #[test]
+    fn accepts_the_legacy_api_key_column_as_a_flex_query_id() {
+        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,api_key,is_flex_token";
+        let row = "1,550e8400-e29b-41d4-a716-446655440000,Demo,live,,,cash,10,no";
+
+        let configuration = parse_collection_configurations(&format!("{header}\n{row}"))
+            .unwrap()
+            .pop()
+            .unwrap();
+
+        assert_eq!(configuration.query_ids["cash"], Some(10));
+    }
     #[test]
     fn preserves_and_validates_the_optional_minimum_date() {
-        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,api_key,is_flex_token";
+        let header = "schema_version,uuid,portfolio,portfolio_type,min_date,flex_token,flex_query,flex_query_id,is_flex_token";
         let row = "1,550e8400-e29b-41d4-a716-446655440000,Demo,live,20260228,,cash,10,no";
         let configuration = parse_collection_configurations(&format!("{header}\n{row}"))
             .unwrap()
