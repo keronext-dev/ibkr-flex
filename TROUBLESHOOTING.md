@@ -11,7 +11,7 @@ without disclosing a Flex token or financial data.
    configuration or recreate the vault.
 2. Keep the exact command, the displayed error, the time (with timezone) and
    `ibkr-flex-cli --version`.
-3. Do not send `ibkr-flex.secrets`, its passphrase, a Flex token, a complete
+3. Do not send `ibkr-flex.kdbx`, its passphrase, a Flex token, a complete
    YAML configuration, or a CSV report to support. Redact paths, portfolio
    aliases and report values when they are not needed to understand the issue.
 4. Follow the applicable branch below. The configuration import and export

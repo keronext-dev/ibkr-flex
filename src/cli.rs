@@ -43,7 +43,7 @@ const CONFIG_COMPLETE_TOKENS_OPTIONS: &[&str] = &["--vault-file", "--passphrase-
 const CONFIG_YAML_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const CONFIG_YAML_EXPORT_OPTIONS: &[&str] =
     &["--vault-file", "--passphrase-env", "--include-flex-tokens"];
-const DEFAULT_VAULT_FILE: &str = "ibkr-flex.secrets";
+const DEFAULT_VAULT_FILE: &str = "ibkr-flex.kdbx";
 const INTERACTIVE_MENU_ITEMS: &[&str] = &[
     "Download missing monthly reports (up to 12 months)",
     "Import YAML configuration into Store",

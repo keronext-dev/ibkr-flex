@@ -6,10 +6,7 @@ description = "Storage abstraction for local Keronext credentials"
 license = "Apache-2.0"
 
 [dependencies]
-aes-gcm = "0.10"
-argon2 = "0.5"
-base64 = "0.22"
 keronext-credentials-core = { path = "../keronext-credentials-core" }
-rand = "0.8"
+openvireo-kdbx = "=1.2.2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
