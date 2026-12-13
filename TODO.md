@@ -37,8 +37,8 @@
   déclenchable manuellement seul. Les pushes de
   branches de travail sont
   supprimés pour éviter les doublons avec les PR.
-- [x] Ajouter une release en deux temps déclenchée par tag, relançable
-  manuellement sur un tag existant : elle vérifie que le commit tagué est issu
+- [x] Ajouter une release en deux temps déclenchée par tag, relançable depuis
+  l'exécution du tag existant : elle vérifie que le commit tagué est issu
   de `main`, valide et archive les binaires, puis publie seulement après succès
   de toute la matrice P0 et des checksums SHA-256. Une release existante doit
   être un brouillon ; aucun asset n'est écrasé silencieusement. La publication
