@@ -139,11 +139,11 @@ impl MockFlexService {
 #[test]
 fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
     let directory = temporary_directory();
-    let configuration = directory.join("configuration.yaml");
+    let configuration = directory.join("configuration-ib.yaml");
     let vault = directory.join("vault.secrets");
     let exported = directory.join("export.yaml");
     fs::create_dir_all(directory.join("downloads")).unwrap();
-    fs::write(&configuration, format!("schema_version: 1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: demo\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n        flex_token: {FLEX_TOKEN}\n", directory.join("downloads").display())).unwrap();
+    fs::write(&configuration, format!("schema_version: 1.0.1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: demo\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n        flex_token: {FLEX_TOKEN}\n", directory.join("downloads").display())).unwrap();
     let imported = command()
         .args([
             "config",
@@ -194,14 +194,47 @@ fn binary_exposes_help_version_and_a_secret_safe_configuration_workflow() {
     assert!(fs::read_to_string(&exported).unwrap().contains(FLEX_TOKEN));
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn binary_scans_multiple_csv_files_with_the_configured_semantic_fields() {
+    let directory = temporary_directory();
+    let config = directory.join("scan.yaml");
+    let first = directory.join("cash-one.csv");
+    let second = directory.join("cash-two.csv");
+    fs::write(
+        &config,
+        "defaults:\n  fields:\n    account: ClientAccountID\nflex_queries:\n  cash:\n    fields:\n      currency: CurrencyPrimary\n",
+    )
+    .unwrap();
+    fs::write(&first, "ClientAccountID,CurrencyPrimary\nU1,EUR\nU2,\n").unwrap();
+    fs::write(&second, "ClientAccountID,CurrencyPrimary\nU1,USD\n").unwrap();
+    let output = command()
+        .args([
+            "scan",
+            "--config",
+            config.to_str().unwrap(),
+            "--flex-query",
+            "cash",
+            first.to_str().unwrap(),
+            second.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "{\n  \"flex_query\": \"cash\",\n  \"fields\": {\n    \"account\": [\n      \"U1\",\n      \"U2\"\n    ],\n    \"currency\": [\n      \"EUR\",\n      \"USD\"\n    ]\n  }\n}\n"
+    );
+    fs::remove_dir_all(directory).unwrap();
+}
 #[test]
 fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
     let directory = temporary_directory();
-    let configuration = directory.join("configuration.yaml");
+    let configuration = directory.join("configuration-ib.yaml");
     let vault = directory.join("vault.secrets");
     let root = directory.join("downloads");
     fs::create_dir_all(&root).unwrap();
-    fs::write(&configuration, format!("schema_version: 1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: demo\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n        flex_token: {FLEX_TOKEN}\n",root.display())).unwrap();
+    fs::write(&configuration, format!("schema_version: 1.0.1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: demo\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n        flex_token: {FLEX_TOKEN}\n",root.display())).unwrap();
     assert!(
         command()
             .args([
@@ -253,11 +286,11 @@ fn binary_downloads_and_archives_a_flex_report_from_a_local_http_service() {
 #[test]
 fn binary_inventories_months_per_workspace_and_reports_excluded_files() {
     let directory = temporary_directory();
-    let configuration = directory.join("configuration.yaml");
+    let configuration = directory.join("configuration-ib.yaml");
     let vault = directory.join("vault.secrets");
     let root = directory.join("workspace");
     fs::create_dir_all(root.join("perso/flex/cash/2026")).unwrap();
-    fs::write(&configuration,format!("schema_version: 1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: perso\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n",root.display())).unwrap();
+    fs::write(&configuration,format!("schema_version: 1.0.1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: perso\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n",root.display())).unwrap();
     assert!(
         command()
             .args([
@@ -302,11 +335,11 @@ fn binary_inventories_months_per_workspace_and_reports_excluded_files() {
 #[test]
 fn binary_synchronizes_portfolio_file_workspace_rules_atomically() {
     let directory = temporary_directory();
-    let configuration = directory.join("configuration.yaml");
+    let configuration = directory.join("configuration-ib.yaml");
     let vault = directory.join("vault.secrets");
     let root = directory.join("workspace");
     fs::create_dir_all(&root).unwrap();
-    fs::write(&configuration,format!("schema_version: 1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: perso\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n",root.display())).unwrap();
+    fs::write(&configuration,format!("schema_version: 1.0.1\nworkspaces:\n  local:\n    path: {}\n    portfolios:\n      - alias: perso\n        portfolio_type: live\n        flex_queries:\n          cash: 100000001\n",root.display())).unwrap();
     assert!(
         command()
             .args([

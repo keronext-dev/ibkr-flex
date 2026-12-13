@@ -23,6 +23,15 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// Returns the validated archived CSV files for one Flex Query type.
+    pub fn files_for_query(&self, query_type: &str) -> Vec<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(key, _)| key.query_type == query_type)
+            .flat_map(|(_, files)| files.iter().cloned())
+            .collect()
+    }
+
     pub fn duplicate_warnings(&self) -> Vec<String> {
         self.files
             .iter()

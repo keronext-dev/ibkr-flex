@@ -5,7 +5,10 @@ use crate::{
     validate::{SchemaMode, validate_csv_bytes, validate_csv_with_mode},
     workspace_store, yaml_store,
 };
-use ibkr_flex_core::{SynchronizationStrategy, validate_unique_flex_queries};
+use ibkr_flex_core::{
+    ScanResult, SynchronizationStrategy, parse_scan_configuration, scan_csv,
+    validate_unique_flex_queries,
+};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use keronext_credentials_core::CredentialStore;
 use keronext_vault_core::EncryptedVault;
@@ -33,6 +36,7 @@ const FETCH_OPTIONS: &[&str] = &[
 ];
 const LIST_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
 const VALIDATE_OPTIONS: &[&str] = &["--type", "--schema-dir", "--schema-mode"];
+const SCAN_OPTIONS: &[&str] = &["--config", "--flex-query"];
 const INVENTORY_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env", "--schema-dir"];
 const INTERACTIVE_OPTIONS: &[&str] = &["--vault-file"];
 const CONFIG_COMPLETE_TOKENS_OPTIONS: &[&str] = &["--vault-file", "--passphrase-env"];
@@ -48,11 +52,12 @@ const INTERACTIVE_MENU_ITEMS: &[&str] = &[
     "Replace an existing Flex token",
     "View portfolios, Flex Queries and workspaces",
     "Validate a CSV against a Flex Query schema",
+    "Scan Flex CSV fields",
     "Exit",
 ];
 
 const USAGE: &str =
-    "Usage: ibkr-flex-cli [interactive | fetch | validate | inventory | list | config]";
+    "Usage: ibkr-flex-cli [interactive | fetch | validate | scan | inventory | list | config]";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DateRange {
@@ -102,6 +107,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
         }
         Some("fetch") => fetch(&args[1..]).await,
         Some("validate") => validate(&args[1..]),
+        Some("scan") => scan(&args[1..]),
         Some("inventory") => inventory(&args[1..]),
         Some("list") => list(&args[1..]),
         Some("config") => configuration(&args[1..]),
@@ -312,12 +318,9 @@ async fn interactive(args: &[String]) -> Result<()> {
         println!("Encrypted vault created: {}", vault_path.display());
         passphrase
     };
-    match yaml_store::load(&vault, &passphrase) {
-        Ok(_) => {}
-        Err(error) if error == "No YAML configuration is stored." => {
-            println!("No YAML configuration is stored; import one from the menu.");
-        }
-        Err(error) => return Err(error),
+    if let Some(message) = yaml_configuration_startup_message(yaml_store::load(&vault, &passphrase))
+    {
+        eprintln!("{message}");
     }
     loop {
         println!("\nIBKR Flex — menu");
@@ -356,16 +359,31 @@ async fn interactive(args: &[String]) -> Result<()> {
                 print_workspace_resolution(&configurations, strategy, &rules)?;
             }
             6 => interactive_validate(),
-            7 => return Ok(()),
+            7 => interactive_scan(&vault, &passphrase)?,
+            8 => return Ok(()),
             _ => unreachable!("choice is validated"),
         }
     }
 }
 
+fn yaml_configuration_startup_message(
+    result: Result<ibkr_flex_core::YamlConfiguration>,
+) -> Option<String> {
+    match result {
+        Ok(_) => None,
+        Err(error) if error == "No YAML configuration is stored." => {
+            Some("No YAML configuration is stored; import one from the menu.".to_owned())
+        }
+        Err(error) => Some(format!(
+            "WARNING: stored YAML configuration is invalid ({error}); import a valid YAML configuration from the menu to replace it."
+        )),
+    }
+}
+
 fn interactive_yaml_import(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
-    let path = prompt("YAML configuration file (default conf/flex-queries/configuration.yaml)")?;
+    let path = prompt("YAML configuration file (default conf/flex-queries/configuration-ib.yaml)")?;
     let file = if path.is_empty() {
-        "conf/flex-queries/configuration.yaml"
+        "conf/flex-queries/configuration-ib.yaml"
     } else {
         &path
     };
@@ -378,9 +396,9 @@ fn interactive_yaml_import(vault: &EncryptedVault, passphrase: &str) -> Result<(
 }
 
 fn interactive_yaml_export(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
-    let path = prompt("YAML output file (default conf/flex-queries/configuration.yaml)")?;
+    let path = prompt("YAML output file (default conf/flex-queries/configuration-ib.yaml)")?;
     let file = if path.is_empty() {
-        "conf/flex-queries/configuration.yaml"
+        "conf/flex-queries/configuration-ib.yaml"
     } else {
         &path
     };
@@ -396,6 +414,92 @@ fn interactive_yaml_export(vault: &EncryptedVault, passphrase: &str) -> Result<(
     .map_err(|error| error.to_string())?;
     println!("YAML configuration exported: {file}");
     Ok(())
+}
+
+fn interactive_scan(vault: &EncryptedVault, passphrase: &str) -> Result<()> {
+    let path = prompt("Scan configuration file (default conf/flex-queries/scan.yaml)")?;
+    let file = if path.is_empty() {
+        "conf/flex-queries/scan.yaml"
+    } else {
+        &path
+    };
+    let configuration = fs::read_to_string(file)
+        .map_err(|error| format!("Could not read scan configuration {file}: {error}"))?;
+    let configuration = parse_scan_configuration(&configuration)?;
+    let configurations = collection_store::load_metadata(vault, passphrase)?;
+    if configurations.is_empty() {
+        return Err("No configuration in the store; import YAML configuration first.".to_owned());
+    }
+    let mut choices = vec!["All portfolios".to_owned()];
+    choices.extend(
+        configurations
+            .iter()
+            .map(|configuration| format!("{} ({})", configuration.account, configuration.uuid)),
+    );
+    let selected = choose("Portfolio", &choices)?;
+    let selected = if selected == 0 {
+        configurations
+    } else {
+        vec![configurations[selected - 1].clone()]
+    };
+    let mut query_choices = vec!["All Flex Queries".to_owned()];
+    query_choices.extend(
+        ibkr_flex_core::FLEX_QUERY_TYPES
+            .iter()
+            .map(|query| (*query).to_owned()),
+    );
+    let selected_query = choose_or_default("Flex Query type", &query_choices, 0)?;
+    let query_types = if selected_query == 0 {
+        selected
+            .iter()
+            .flat_map(|portfolio| portfolio.query_ids.iter())
+            .filter_map(|(query_type, query_id)| query_id.map(|_| query_type.clone()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        vec![query_choices[selected_query].clone()]
+    };
+    let (strategy, rules) = workspace_store::load_rules(vault, passphrase)?;
+    let mut results = Vec::new();
+    for query_type in query_types {
+        let mut inventory = Inventory::default();
+        for portfolio in &selected {
+            for rule in
+                ibkr_flex_core::resolve_workspaces(&rules, &portfolio.source_filename, strategy)?
+            {
+                let root = workspace_store::resolve_path(&rule.path)?;
+                scan_query_directory(
+                    &mut inventory,
+                    &rule.workspace,
+                    &portfolio.account,
+                    &query_type,
+                    &root.join(&portfolio.account).join("flex").join(&query_type),
+                    Path::new("schemas/flex"),
+                );
+            }
+        }
+        for issue in &inventory.issues {
+            eprintln!("WARNING: excluded from scan: {issue}");
+        }
+        let files = inventory.files_for_query(&query_type);
+        if files.is_empty() {
+            if selected_query == 0 {
+                eprintln!("WARNING: no valid archived {query_type} CSV file was found.");
+                continue;
+            }
+            return Err(format!(
+                "No valid archived {query_type} CSV file was found."
+            ));
+        }
+        results.push(scan_files(&configuration, &query_type, &files)?);
+    }
+    if results.is_empty() {
+        return Err(
+            "No valid archived CSV file was found for the selected Flex Queries.".to_owned(),
+        );
+    }
+    print_scan_results(&results)
 }
 
 fn interactive_validate() {
@@ -864,6 +968,30 @@ fn choose(label: &str, values: &[String]) -> Result<usize> {
         .ok_or_else(|| "Invalid choice.".to_owned())
 }
 
+fn choose_or_default(label: &str, values: &[String], default: usize) -> Result<usize> {
+    for (index, value) in values.iter().enumerate() {
+        println!("{}. {}", index + 1, value);
+    }
+    print!("{label} (default {}) : ", default + 1);
+    io::stdout()
+        .flush()
+        .map_err(|_| "Terminal output is unavailable.")?;
+    let mut input = String::new();
+    io::stdin()
+        .read_line(&mut input)
+        .map_err(|_| "Terminal input is unavailable.")?;
+    if input.trim().is_empty() {
+        return Ok(default);
+    }
+    input
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|value| value.checked_sub(1))
+        .filter(|index| *index < values.len())
+        .ok_or_else(|| "Invalid choice.".to_owned())
+}
+
 fn config_vault(args: &[String]) -> Result<EncryptedVault> {
     let file = option(args, "--vault-file").ok_or("--vault-file is required.")?;
     Ok(EncryptedVault::new(file))
@@ -981,7 +1109,10 @@ fn print_configurations(configurations: &[ibkr_flex_core::CollectionConfiguratio
     if configurations.is_empty() {
         return Err("No configuration in the store.".to_owned());
     }
-    for configuration in configurations {
+    for (index, configuration) in configurations.iter().enumerate() {
+        if index > 0 {
+            println!();
+        }
         // Intentional user-requested CLI display after the caller has unlocked
         // the local vault. This is stdout, not an application log; Flex tokens
         // and report contents are never written here.
@@ -1435,6 +1566,63 @@ fn validate(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn scan(args: &[String]) -> Result<()> {
+    let config = option(args, "--config").ok_or("--config is required.")?;
+    let flex_query = option(args, "--flex-query").ok_or("--flex-query is required.")?;
+    let files = positional_args(args, SCAN_OPTIONS)?;
+    if files.is_empty() {
+        return Err("At least one CSV file is required.".to_owned());
+    }
+    let configuration = fs::read_to_string(config)
+        .map_err(|error| format!("Could not read scan configuration {config}: {error}"))?;
+    let configuration = parse_scan_configuration(&configuration)?;
+    let result = scan_files(&configuration, flex_query, &files)?;
+    print_scan_result(&result)
+}
+
+fn scan_files(
+    configuration: &ibkr_flex_core::ScanConfiguration,
+    flex_query: &str,
+    files: &[impl AsRef<Path>],
+) -> Result<ScanResult> {
+    let mut result: Option<ScanResult> = None;
+    for file in files {
+        let file = file.as_ref();
+        let csv = fs::File::open(file)
+            .map_err(|error| format!("Could not open CSV file {}: {error}", file.display()))?;
+        let scanned = scan_csv(configuration, flex_query, csv)?;
+        match &mut result {
+            Some(accumulated) => accumulated.merge(scanned)?,
+            None => result = Some(scanned),
+        }
+    }
+    result.ok_or_else(|| "At least one CSV file is required.".to_owned())
+}
+
+fn print_scan_result(result: &ScanResult) -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(result)
+            .map_err(|error| format!("Could not render scan result: {error}"))?
+    );
+    Ok(())
+}
+
+fn print_scan_results(results: &[ScanResult]) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct Summary<'a> {
+        flex_queries: &'a [ScanResult],
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&Summary {
+            flex_queries: results,
+        })
+        .map_err(|error| format!("Could not render scan result: {error}"))?
+    );
+    Ok(())
+}
+
 fn inventory(args: &[String]) -> Result<()> {
     if !positional_args(args, INVENTORY_OPTIONS)?.is_empty() {
         return Err("Usage: ibkr-flex-cli inventory --vault-file FILE --passphrase-env VARIABLE [--schema-dir DIRECTORY]".to_owned());
@@ -1870,6 +2058,21 @@ mod tests {
                 "Export YAML configuration from Store",
             ]
         );
+        assert_eq!(INTERACTIVE_MENU_ITEMS[7], "Scan Flex CSV fields");
+    }
+
+    #[test]
+    fn invalid_stored_yaml_does_not_prevent_interactive_recovery() {
+        assert_eq!(
+            yaml_configuration_startup_message(Err(
+                "Invalid YAML configuration: workspaces.perso-demo: missing field `path`."
+                    .to_owned()
+            )),
+            Some(
+                "WARNING: stored YAML configuration is invalid (Invalid YAML configuration: workspaces.perso-demo: missing field `path`.); import a valid YAML configuration from the menu to replace it."
+                    .to_owned()
+            )
+        );
     }
 
     #[test]
@@ -1878,7 +2081,7 @@ mod tests {
             std::env::temp_dir().join(format!("ibkr-flex-yaml-projection-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let yaml = format!(
-            "schema_version: 1\nworkspaces:\n  personal:\n    path: {}\n    portfolios:\n      - alias: cto\n        portfolio_type: live\n        flex_queries:\n          cash: 42\n        flex_token: test-secret\n",
+            "schema_version: 1.0.1\nworkspaces:\n  personal:\n    path: {}\n    portfolios:\n      - alias: cto\n        portfolio_type: live\n        flex_queries:\n          cash: 42\n        flex_token: test-secret\n",
             root.display()
         );
         let configuration = ibkr_flex_core::parse_yaml_configuration(&yaml).unwrap();
