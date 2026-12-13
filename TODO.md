@@ -86,6 +86,12 @@
 
 ## Configuration locale
 
+- [x] Introduire le contrat YAML V1 partagé avec la CLI Keronext dans
+  `ibkr-flex-core` : validation de la projection publique, conservation
+  sémantique des extensions opaques (notamment `keronext`) et rendu
+  déterministe par alias de portefeuille. Les commandes CSV restent
+  compatibles pendant la transition. Vérifié par `cargo test -p ibkr-flex-core`.
+
 - [x] Garantir l'unicité des noms de portefeuille dans le socle public
   `ibkr-flex-core`, par comparaison insensible à la casse et aux espaces
   périphériques. Les imports et synchronisations valident l'état final avant

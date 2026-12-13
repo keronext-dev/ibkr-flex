@@ -4,6 +4,7 @@
 mod collection_csv;
 mod workspace_csv;
 mod workspace_rules;
+mod yaml_configuration;
 
 pub use collection_csv::{
     COLLECTION_CONFIGURATION_COLUMNS, CollectionConfiguration, FLEX_QUERY_TYPES,
@@ -18,6 +19,10 @@ pub use workspace_csv::{
 pub use workspace_rules::{
     WORKSPACE_RULE_COLUMNS, WorkspaceResolutionStrategy, WorkspaceRule, export_workspace_rules,
     parse_workspace_rules, resolve_workspaces,
+};
+pub use yaml_configuration::{
+    YamlConfiguration, YamlPortfolio, YamlWorkspace, export_yaml_configuration,
+    parse_yaml_configuration,
 };
 
 pub type Result<T> = std::result::Result<T, String>;
