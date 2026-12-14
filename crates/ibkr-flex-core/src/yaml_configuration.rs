@@ -1,13 +1,16 @@
 use crate::{FLEX_QUERY_TYPES, Result};
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value;
+use serde_yaml::{Mapping, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub const CURRENT_YAML_SCHEMA_VERSION: &str = "1.0.1";
+pub const LEGACY_YAML_SCHEMA_VERSION: u8 = 1;
 
 /// Exchange projection shared with the private Keronext CLI. Unknown fields
 /// remain opaque to this public crate and are round-tripped semantically.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct YamlConfiguration {
-    pub schema_version: u8,
+    pub schema_version: String,
     pub workspaces: BTreeMap<String, YamlWorkspace>,
     #[serde(flatten)]
     pub extensions: BTreeMap<String, Value>,
@@ -33,9 +36,50 @@ pub struct YamlPortfolio {
     pub extensions: BTreeMap<String, Value>,
 }
 
+#[derive(Deserialize)]
+struct SchemaVersion {
+    schema_version: SchemaVersionValue,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SchemaVersionValue {
+    LegacyInteger(u8),
+    Semantic(String),
+}
+
+#[derive(Deserialize)]
+struct LegacyYamlConfiguration {
+    workspaces: BTreeMap<String, LegacyYamlWorkspace>,
+}
+
+#[derive(Deserialize)]
+struct LegacyYamlWorkspace {
+    #[serde(default)]
+    path: Option<String>,
+}
+
 /// Parses the public YAML projection. Extensions such as `keronext` are not
 /// interpreted and cannot trigger a network request from this crate.
 pub fn parse_yaml_configuration(content: &str) -> Result<YamlConfiguration> {
+    let version: SchemaVersion = serde_yaml::from_str(content)
+        .map_err(|error| format!("Invalid YAML configuration: {error}"))?;
+    match version.schema_version {
+        SchemaVersionValue::LegacyInteger(LEGACY_YAML_SCHEMA_VERSION) => {
+            return migrate_legacy_schema_version(content);
+        }
+        SchemaVersionValue::LegacyInteger(version) => {
+            return Err(format!(
+                "Unsupported YAML schema_version {version}. Supported version: {CURRENT_YAML_SCHEMA_VERSION}."
+            ));
+        }
+        SchemaVersionValue::Semantic(version) if version == CURRENT_YAML_SCHEMA_VERSION => {}
+        SchemaVersionValue::Semantic(version) => {
+            return Err(format!(
+                "Unsupported YAML schema_version {version}. Supported version: {CURRENT_YAML_SCHEMA_VERSION}."
+            ));
+        }
+    }
     let configuration: YamlConfiguration = serde_yaml::from_str(content)
         .map_err(|error| format!("Invalid YAML configuration: {error}"))?;
     validate(&configuration)?;
@@ -58,8 +102,10 @@ pub fn export_yaml_configuration(configuration: &YamlConfiguration) -> Result<St
 }
 
 fn validate(configuration: &YamlConfiguration) -> Result<()> {
-    if configuration.schema_version != 1 {
-        return Err("YAML schema_version must be 1.".to_owned());
+    if configuration.schema_version != CURRENT_YAML_SCHEMA_VERSION {
+        return Err(format!(
+            "YAML schema_version must be {CURRENT_YAML_SCHEMA_VERSION}."
+        ));
     }
     if configuration.workspaces.is_empty() {
         return Err("YAML configuration must contain at least one workspace.".to_owned());
@@ -115,6 +161,31 @@ fn validate(configuration: &YamlConfiguration) -> Result<()> {
     Ok(())
 }
 
+fn migrate_legacy_schema_version(content: &str) -> Result<YamlConfiguration> {
+    let legacy: LegacyYamlConfiguration = serde_yaml::from_str(content)
+        .map_err(|error| format!("Invalid YAML configuration: {error}"))?;
+    let missing_path = legacy
+        .workspaces
+        .iter()
+        .find(|(_, workspace)| workspace.path.as_deref().is_none_or(str::is_empty))
+        .map(|(name, _)| name);
+    if let Some(workspace) = missing_path {
+        return Err(format!(
+            "YAML schema_version 1 is obsolete: workspace {workspace} has no path. Migrate the document to schema_version: {CURRENT_YAML_SCHEMA_VERSION}."
+        ));
+    }
+    let mut document: Mapping = serde_yaml::from_str(content)
+        .map_err(|error| format!("Invalid YAML configuration: {error}"))?;
+    document.insert(
+        Value::String("schema_version".to_owned()),
+        Value::String(CURRENT_YAML_SCHEMA_VERSION.to_owned()),
+    );
+    let configuration: YamlConfiguration = serde_yaml::from_value(Value::Mapping(document))
+        .map_err(|error| format!("Invalid YAML configuration: {error}"))?;
+    validate(&configuration)?;
+    Ok(configuration)
+}
+
 fn validate_alias(value: &str, label: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 64
@@ -132,7 +203,7 @@ mod tests {
     use super::*;
 
     const ENRICHED: &str = r#"
-schema_version: 1
+schema_version: 1.0.1
 workspaces:
   personal:
     path: $HOME/ibkr/personal
@@ -184,11 +255,28 @@ retained_document_value:
     }
 
     #[test]
-    fn given_an_invalid_public_projection_when_parsed_then_extensions_do_not_make_it_valid() {
-        let invalid = ENRICHED.replace("schema_version: 1", "schema_version: 2");
+    fn given_an_unsupported_public_projection_when_parsed_then_it_is_rejected() {
+        let invalid = ENRICHED.replace("schema_version: 1.0.1", "schema_version: 1.0.2");
         assert_eq!(
             parse_yaml_configuration(&invalid).unwrap_err(),
-            "YAML schema_version must be 1."
+            "Unsupported YAML schema_version 1.0.2. Supported version: 1.0.1."
         );
+    }
+
+    #[test]
+    fn given_a_v1_document_without_workspace_path_when_parsed_then_it_explains_the_required_migration()
+     {
+        let legacy = "schema_version: 1\nworkspaces:\n  personal:\n    portfolios: []\n";
+        assert_eq!(
+            parse_yaml_configuration(legacy).unwrap_err(),
+            "YAML schema_version 1 is obsolete: workspace personal has no path. Migrate the document to schema_version: 1.0.1."
+        );
+    }
+
+    #[test]
+    fn given_a_v1_document_with_the_current_workspace_shape_when_parsed_then_it_is_normalized() {
+        let legacy = "schema_version: 1\nworkspaces:\n  personal:\n    path: /tmp/personal\n    portfolios:\n      - alias: cto\n        portfolio_type: live\n        flex_queries:\n          cash: 42\n";
+        let configuration = parse_yaml_configuration(legacy).unwrap();
+        assert_eq!(configuration.schema_version, CURRENT_YAML_SCHEMA_VERSION);
     }
 }

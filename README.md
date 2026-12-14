@@ -27,19 +27,23 @@ normal user. The CLI does not load `.env` files: automation must provide its
 explicit environment variables through its execution environment.
 
 The current public adapter resolves `env:VARIABLE_NAME` references. The guided
-menu explicitly uses the temporary encrypted vault (Argon2id and AES-256-GCM);
-the plaintext development backend is never selected by the CLI. The qualified
-interoperable backend will use `ibkr-flex.kdbx`; Keronext API keys reside
-separately in a private `keronext.kdbx` vault. Never pass a token
+menu explicitly uses a password-protected KDBX 4.1 vault; the plaintext
+development backend is never selected by the CLI. The default vault is
+`ibkr-flex.kdbx`; Keronext API keys reside separately in a private
+`keronext.kdbx` vault. Never pass a token
 as a command-line argument, commit it,
 include it in source code or logs, or share it in an issue or bug report.
+
+For client-facing handling of configuration, vault, download, validation and
+scan failures, see [Troubleshooting and client error procedure](TROUBLESHOOTING.md).
 
 ## Flex Query configuration
 
 ### Workspaces (alpha, nouveau format)
 
-Le coffre chiffré transitoire peut désormais contenir plusieurs workspaces
-indépendants. Aucun adaptateur KDBX n'est introduit par cette évolution.
+Le coffre KDBX 4.1 peut contenir plusieurs workspaces indépendants. Il est
+interoperable avec KeePassXC ; la CLI reste la seule interface qui interprète
+la configuration Keronext.
 Le nouveau CSV ne réutilise pas le schéma historique et n'a pas de workspace
 par défaut : ses colonnes, dans cet ordre, sont
 `workspace;portfolio;environment;query_type;query_id;token`. Les séparateurs
@@ -51,12 +55,12 @@ Il doit être configuré explicitement avant l'import ; les racines ne peuvent
 
 ```sh
 ibkr-flex-cli config workspace add prod /archives/ibkr/prod \
-  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+  --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ibkr-flex-cli config workspace import conf/workspaces.csv \
-  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
-ibkr-flex-cli list workspaces --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
-ibkr-flex-cli list portfolios --workspace prod --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
-ibkr-flex-cli fetch --workspace prod --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+  --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list workspaces --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list portfolios --workspace prod --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli fetch --workspace prod --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 L'import prépare et remplace le snapshot du coffre en une opération : en cas
@@ -91,19 +95,19 @@ local and ignored by Git.
 
 ### YAML exchange projection
 
-The YAML V1 projection is stored atomically in the encrypted vault and can be
+The YAML 1.0.1 projection is stored atomically in the encrypted vault and can be
 round-tripped without interpreting Keronext extensions such as
 `organization_id`, `organization_alias`, `portfolio_id`, and `account_id`:
 
 ```sh
-ibkr-flex-cli config yaml import conf/flex-queries/configuration.yaml \
-  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
-ibkr-flex-cli config yaml export configuration.yaml \
-  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli config yaml import conf/flex-queries/configuration-ib.yaml \
+  --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli config yaml export configuration-ib.yaml \
+  --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 # Explicit secret export:
-ibkr-flex-cli config yaml export configuration.yaml \
+ibkr-flex-cli config yaml export configuration-ib.yaml \
   --include-flex-tokens \
-  --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+  --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 The YAML document is the configuration format for Flex downloads. Each
@@ -112,25 +116,53 @@ the Store's download projection while preserving tokens for unchanged
 workspace/portfolio aliases. CSV files remain the downloaded IBKR reports,
 not configuration.
 
+`schema_version` versions this document contract, independently from the CLI
+release. Version 1.0.1 is the current supported format. The integer version 1
+is normalized in memory when it already has the 1.0.1 workspace structure;
+an older V1 document without the required workspace archive path produces a
+migration diagnostic instead.
+
 `flex_token` is optional. Interactive YAML export asks whether to include it;
 the non-interactive form omits it unless `--include-flex-tokens` is supplied.
 
+### Scan of Flex CSV fields
+
+`conf/flex-queries/scan.yaml` independently maps a semantic field name to the
+physical CSV column selected in each Flex Query. `defaults.fields` applies to
+all query types; a query-specific mapping adds fields or overrides only the
+same semantic field. This lets a local client discover compatible accounts,
+currencies or asset classes without putting Keronext rules into this project.
+
+```sh
+ibkr-flex-cli scan --config conf/flex-queries/scan.yaml \
+  --flex-query cash path/to/flex-cash.csv
+```
+
+The command streams one or more CSV files of the given type and prints a
+deterministic JSON object containing distinct non-empty values. It fails with
+the mapped semantic field and physical column when a CSV is incompatible.
+
 Create the required Flex Queries in the IBKR Client Portal and record their
-numeric IDs in the CSV. The Store `ibkr-flex.secrets` contains the generated
+numeric IDs in the CSV. The KDBX Store `ibkr-flex.kdbx` contains the generated
 configuration and tokens, with each token stored separately from the output.
 A token is not tied to one report type such as
 `cash` or `trades`: one token serves the Flex Queries that IBKR authorizes for
 that configuration.
 
-This transition format uses Argon2id and AES-256-GCM. It is not interoperable
-with KeePass; KDBX remains the planned long-term format.
+The Store is a password-protected KDBX 4.1 file using Argon2id. Its root
+contains a `configuration` entry with the full YAML in the `yaml` field, and
+one protected-password entry named `flex-token:<uuid>` per Flex token.
+The implementation is pinned to `kplib = "=0.20.4"`; its Rust API is hidden
+behind the vault facade. Every successful replacement is atomic and retains
+the preceding encrypted file as `ibkr-flex.kdbx.bak`; only one writer may
+change a vault at a time.
 
 Use `list flex` to inspect every stored configuration and Query ID without
 exposing a credential value:
 
 ```sh
-ibkr-flex-cli list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
-ibkr-flex-cli fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli list flex --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+ibkr-flex-cli fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 The currently configured query types are:
@@ -160,13 +192,13 @@ known version, independently from its accounting period.
 List the configured Flex Queries and their query IDs:
 
 ```sh
-cargo run -- list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+cargo run -- list flex --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 After a release build, the direct equivalent is:
 
 ```sh
-./target/release/ibkr-flex-cli list flex --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+./target/release/ibkr-flex-cli list flex --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 The interactive menu inventories the configured workspaces, then proposes the
@@ -180,19 +212,19 @@ The direct `fetch` command also accepts only a single calendar month; it
 defaults to the last complete month:
 
 ```sh
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 Choose another local archive root for a direct fetch with `--root`:
 
 ```sh
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --root /chemin/vers/mes-archives
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --root /chemin/vers/mes-archives
 ```
 
 Inspect the local monthly inventory and validation errors with:
 
 ```sh
-cargo run -- inventory --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+cargo run -- inventory --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 ### Build and run the binary
@@ -206,21 +238,21 @@ cargo build --release
 Then run it directly, without Cargo:
 
 ```sh
-./target/release/ibkr-flex-cli fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
+./target/release/ibkr-flex-cli fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
 Use `--date` for a year, month, or day:
 
 ```sh
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2026
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2026-08
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2025-08-03
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2026
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2026-08
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --date 2025-08-03
 ```
 
 Use `--from` and `--to` for an arbitrary inclusive range:
 
 ```sh
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --from 2025-08-03 --to 2025-08-10
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --from 2025-08-03 --to 2025-08-10
 ```
 
 For a completed year, `--date 2025` requests the period from 2025-01-01 to
@@ -229,7 +261,7 @@ would include future dates. Instead, request the available portion explicitly,
 for example:
 
 ```sh
-cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --from 2026-01-01 --to 2026-09-26
+cargo run -- fetch cash --uuid 550e8400-e29b-41d4-a716-446655440000 --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE --from 2026-01-01 --to 2026-09-26
 ```
 
 The maximum range is 365 days, matching the IBKR limit. It may be reduced for
@@ -238,7 +270,7 @@ an invocation with `--max-days N` (between 1 and 365).
 To change a Query ID, export the configuration CSV, edit it in Excel, then
 import it with an explicit `merge` or `replace` strategy. Exports leave
 `flex_token` empty; blank cells preserve existing tokens on import. Use
-`config complete-tokens --vault-file ibkr-flex.secrets --passphrase-env IBKR_FLEX_STORE_PASSPHRASE`
+`config complete-tokens --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE`
 to fill missing tokens portfolio by portfolio.
 
 Validate a CSV against the schema of its declared Flex Query type:
@@ -302,7 +334,7 @@ Use the interactive synchronization action, or run:
 
 ```sh
 ibkr-flex-cli config sync-directory conf/flex-queries/input \
-  --vault-file ibkr-flex.secrets \
+  --vault-file ibkr-flex.kdbx \
   --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
@@ -361,8 +393,8 @@ macOS ARM64. Feature branches run through their PR only, and obsolete runs are
 cancelled when a newer commit is pushed. The binary integration scenario covers
 `--help`, `--version`, encrypted-store import/list/export, Unicode and
 space-containing paths, and the absence of Flex tokens from visible output and
-exported CSV files. The current Store is a transitional encrypted format, not
-an interoperable KDBX implementation.
+exported CSV files. The Store is a password-protected, interoperable KDBX 4.1
+implementation.
 
 The download integration test runs the CLI against a local simulated Flex HTTP
 service. `IBKR_FLEX_BASE_URL` is a test hook used by that scenario; normal use

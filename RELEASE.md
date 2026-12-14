@@ -19,7 +19,7 @@ Start from a clean and synchronized `dev` branch whose package version ends in
 git switch dev
 git pull --ff-only origin dev
 
-./script/release/version.sh prepare-release
+./scripts/release/version.sh prepare-release
 
 git push origin dev
 ```
@@ -41,7 +41,7 @@ review it and merge it.
 git switch main
 git pull --ff-only origin main
 
-./script/release/prepare-tag.sh
+./scripts/release/prepare-tag.sh
 ```
 
 The script requires a clean, synchronized `main`, a valid non-SNAPSHOT Cargo
@@ -72,7 +72,7 @@ Provide the next version explicitly, without `-SNAPSHOT`, so alpha, beta, RC
 and stable transitions remain deliberate.
 
 ```bash
-./script/release/version.sh next-development 0.1.0-alpha.4
+./scripts/release/version.sh next-development 0.1.0-alpha.4
 
 git push origin dev
 ```
@@ -95,7 +95,7 @@ release and its checksummed archives. A tag is never pushed by the scripts.
 The scripts can be checked without any project release through:
 
 ```bash
-./script/release/test-scripts.sh
+./scripts/release/test-scripts.sh
 ```
 
 It creates only a temporary Git repository and a temporary bare `origin`.
