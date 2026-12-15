@@ -45,9 +45,11 @@ if ($dependencies.Count -eq 0) {
     throw "No PE dependencies were found in dumpbin output for $Executable."
 }
 
-$forbidden = $dependencies | Where-Object {
-    $_ -match '^(vcruntime\d+(?:_\d+)?|msvcp\d+(?:_\d+)?|msvcr\d+|ucrtbase|concrt\d+|vcamp\d+|vcomp\d+)\.dll$'
-}
+$forbidden = @(
+    $dependencies | Where-Object {
+        $_ -match '^(vcruntime\d+(?:_\d+)?|msvcp\d+(?:_\d+)?|msvcr\d+|ucrtbase|concrt\d+|vcamp\d+|vcomp\d+)\.dll$'
+    }
+)
 if ($forbidden.Count -gt 0) {
     throw "The packaged executable depends on a Visual C++ runtime DLL: $($forbidden -join ', '). Static CRT linkage is required."
 }
