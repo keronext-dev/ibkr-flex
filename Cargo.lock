@@ -581,7 +581,7 @@ dependencies = [
 
 [[package]]
 name = "ibkr-flex-cli"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "csv",
  "home",

@@ -180,12 +180,21 @@ jobs:
           Copy-Item README.md, LICENSE, THIRD_PARTY_LICENSES "dist/$directory/"
           Compress-Archive -Path "dist/$directory" -DestinationPath $archive
           Expand-Archive -Path $archive -DestinationPath extracted
-          & "extracted/$directory/ibkr-flex-cli.exe" --version
-          & "extracted/$directory/ibkr-flex-cli.exe" --help
+          $executable = "extracted/$directory/ibkr-flex-cli.exe"
+          ./scripts/check-windows-runtime.ps1 -Executable $executable
+          & $executable --version
+          & $executable --help
+          $interactiveOutput = "no" | & $executable interactive --vault-file "validation-smoke/interactive.kdbx" 2>&1
+          if ($LASTEXITCODE -ne 1) {
+            throw "The interactive startup smoke test returned exit code $LASTEXITCODE instead of 1."
+          }
+          if (($interactiveOutput -join "`n") -notmatch 'Create encrypted vault') {
+            throw "The interactive startup smoke test did not display the vault creation prompt: $interactiveOutput"
+          }
           New-Item -ItemType Directory -Force -Path "validation-smoke/schemas/cash" | Out-Null
           '{"version_number":"1","sections":[],"columns":["ClientAccountID","Amount"]}' | Set-Content -NoNewline -Path "validation-smoke/schemas/cash/v1.json"
           "ClientAccountID,Amount`nU1234567,42.00" | Set-Content -NoNewline -Path "validation-smoke/2026-08.csv"
-          & "extracted/$directory/ibkr-flex-cli.exe" validate "validation-smoke/2026-08.csv" --type cash --schema-dir "validation-smoke/schemas"
+          & $executable validate "validation-smoke/2026-08.csv" --type cash --schema-dir "validation-smoke/schemas"
 
       - name: Upload release archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

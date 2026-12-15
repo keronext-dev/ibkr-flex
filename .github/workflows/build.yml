@@ -129,3 +129,8 @@ jobs:
           cargo build --release --locked --target "${{ matrix.target }}"
           "${{ matrix.binary }}" --version
           "${{ matrix.binary }}" --help
+
+      - name: Verify Windows CRT dependencies
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./scripts/check-windows-runtime.ps1 -Executable "${{ matrix.binary }}"

@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-msvc]
+# The distributed Windows executable must run without the Visual C++
+# Redistributable. This setting applies only to the MSVC Windows target.
+rustflags = ["-C", "target-feature=+crt-static"]
