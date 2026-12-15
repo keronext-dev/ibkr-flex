@@ -410,6 +410,14 @@ run compiles the tag's commit even when the selected workflow branch differs.
 Existing release assets are never overwritten: resolve a failed draft
 explicitly before rerunning the workflow.
 
+Windows x86_64 releases use the MSVC target with a statically linked C runtime.
+They run on a supported Windows x64 installation without a separately
+installed Visual C++ Redistributable. The release workflow checks the PE imports
+of the executable extracted from the ZIP and rejects Visual C++ runtime DLLs;
+normal Windows system DLLs remain operating-system dependencies. See
+[RELEASE.md](RELEASE.md#windows-runtime-qualification) for the clean-VM
+qualification procedure.
+
 Release builds deliberately do not use the GitHub Actions Cargo cache. This
 avoids consuming an artifact that a branch workflow could otherwise influence;
 the additional build time is an intentional release-security trade-off.

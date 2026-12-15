@@ -92,6 +92,27 @@ SNAPSHOT versions, reruns quality checks and the security/licence audit, then
 builds and smoke-tests every selected platform before publishing a draft
 release and its checksummed archives. A tag is never pushed by the scripts.
 
+## Windows runtime qualification
+
+The `x86_64-pc-windows-msvc` target statically links the Microsoft C runtime.
+The distributed executable therefore does not require the user to install a
+Visual C++ Redistributable. This target-specific setting does not affect Linux
+or macOS builds.
+
+The Windows release job extracts the ZIP archive, inspects that extracted PE
+file, and rejects imports of `VCRUNTIME`, `MSVCP`, `MSVCR`, `UCRTBASE` and
+other Visual C++ runtime DLLs. It then runs `--version`, `--help`, a
+non-interactive validation scenario, and an interactive-startup scenario from
+the extracted executable. Successful Cargo compilation alone is not release
+qualification.
+
+Windows system DLLs required by the OS (for example `KERNEL32.dll` and
+`BCRYPT.dll`) remain normal platform dependencies. The supported qualification
+environment is a maintained Windows x64 installation with no development tools
+or separately installed Visual C++ runtime. Before publishing a release, run
+the same archive on that clean VM and confirm that `--version`, `--help`, and
+the interactive menu start as expected.
+
 The scripts can be checked without any project release through:
 
 ```bash
