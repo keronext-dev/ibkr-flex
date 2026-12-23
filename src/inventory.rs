@@ -75,18 +75,20 @@ pub fn scan_query_directory(
                 inventory, workspace, portfolio, query_type, &path, schema_dir,
             );
         } else if path.extension().and_then(|value| value.to_str()) == Some("csv") {
-            match monthly_period(&path).and_then(|month| {
-                validate_csv_content(&path, schema_dir, query_type).map(|_| month)
+            match monthly_periods(&path).and_then(|months| {
+                validate_csv_content(&path, schema_dir, query_type).map(|_| months)
             }) {
-                Ok(month) => {
-                    let key = MonthlyKey {
-                        workspace: workspace.to_owned(),
-                        portfolio: portfolio.to_owned(),
-                        query_type: query_type.to_owned(),
-                        month,
-                    };
-                    inventory.available.insert(key.clone());
-                    inventory.files.entry(key).or_default().push(path);
+                Ok(months) => {
+                    for month in months {
+                        let key = MonthlyKey {
+                            workspace: workspace.to_owned(),
+                            portfolio: portfolio.to_owned(),
+                            query_type: query_type.to_owned(),
+                            month,
+                        };
+                        inventory.available.insert(key.clone());
+                        inventory.files.entry(key).or_default().push(path.clone());
+                    }
                 }
                 Err(error) => inventory
                     .issues
@@ -96,7 +98,7 @@ pub fn scan_query_directory(
     }
 }
 
-fn monthly_period(path: &Path) -> Result<String> {
+fn monthly_periods(path: &Path) -> Result<Vec<String>> {
     let stem = path
         .file_stem()
         .and_then(|value| value.to_str())
@@ -128,28 +130,38 @@ fn monthly_period(path: &Path) -> Result<String> {
     if end < start {
         return Err("filename end date precedes start date.".to_owned());
     }
-    if start.year() != end.year() || start.month() != end.month() {
-        return Err("multi-month file excluded from monthly inventory.".to_owned());
+    let mut month = start.first_of_month();
+    let last_month = end.first_of_month();
+    let mut months = Vec::new();
+    while month <= last_month {
+        months.push(format!("{:04}{:02}", month.year(), month.month()));
+        if month == last_month {
+            break;
+        }
+        month = month
+            .last_of_month()
+            .tomorrow()
+            .expect("month has a successor")
+            .first_of_month();
     }
-    Ok(format!("{:04}{:02}", start.year(), start.month()))
+    Ok(months)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn recognizes_only_one_same_month_date_pair() {
+    fn maps_report_date_ranges_to_their_covered_calendar_months() {
         assert_eq!(
-            monthly_period(Path::new("x.20250701-20250731.csv")).unwrap(),
-            "202507"
+            monthly_periods(Path::new("x.20250701-20250731.csv")).unwrap(),
+            vec!["202507"]
         );
-        assert!(monthly_period(Path::new("x.20250701-20250801.csv")).is_err());
-        assert!(monthly_period(Path::new("x.20250701.csv")).is_err());
-        assert!(monthly_period(Path::new("x.2025070120250731.csv")).is_err());
         assert_eq!(
-            monthly_period(Path::new("flex.100000001.Cash.20250701.20250731.csv")).unwrap(),
-            "202507"
+            monthly_periods(Path::new("flex.100000001.Cash.20250101.20250331.csv")).unwrap(),
+            vec!["202501", "202502", "202503"]
         );
+        assert!(monthly_periods(Path::new("x.20250701.csv")).is_err());
+        assert!(monthly_periods(Path::new("x.2025070120250731.csv")).is_err());
     }
 
     #[test]
