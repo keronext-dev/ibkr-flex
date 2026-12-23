@@ -201,8 +201,10 @@ After a release build, the direct equivalent is:
 ./target/release/ibkr-flex-cli list flex --vault-file ibkr-flex.kdbx --passphrase-env IBKR_FLEX_STORE_PASSPHRASE
 ```
 
-The interactive menu inventories the configured workspaces, then proposes the
-last twelve complete calendar months for each portfolio. It only downloads
+The interactive menu inventories the configured workspaces, then proposes all
+complete calendar months from the first archived report for each portfolio and
+Flex Query type, subject to its configured minimum date. If no archived report or configured minimum date is available,
+it falls back to the last twelve complete calendar months. It only downloads
 missing monthly reports and writes them to the resolved workspace as
 `<portfolio>/flex/<query_type>/<YYYY>/flex.<query_id>.<QueryType>.<start>.<end>.csv`.
 Before the inventory, select one configured Flex Query type such as `cash` or
