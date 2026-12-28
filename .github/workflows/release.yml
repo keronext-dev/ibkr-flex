@@ -124,6 +124,10 @@ jobs:
       - security-and-license-audit
       - select-release-platforms
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.select-release-platforms.outputs.matrix) }}
@@ -144,6 +148,20 @@ jobs:
       - name: Build the distributable binary
         shell: bash
         run: cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Install SBOM generator
+        shell: bash
+        run: cargo install --locked cargo-cyclonedx --version 0.5.10
+
+      - name: Generate target-specific Cargo SBOM
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cargo cyclonedx --format json --spec-version 1.5 --target '${{ matrix.target }}' --override-filename release-sbom
+          git diff --exit-code -- Cargo.lock
+          mv release-sbom.json "ibkr-flex-${RELEASE_TAG}-${{ matrix.release_os }}-${{ matrix.release_arch }}.cdx.json"
 
       - name: Package and smoke-test Unix archive
         if: runner.os != 'Windows'
@@ -196,7 +214,12 @@ jobs:
           "ClientAccountID,Amount`nU1234567,42.00" | Set-Content -NoNewline -Path "validation-smoke/2026-08.csv"
           & $executable validate "validation-smoke/2026-08.csv" --type cash --schema-dir "validation-smoke/schemas"
 
-      - name: Upload release archive
+      - name: Attest the archive and SBOM produced by this build
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ibkr-flex-${{ needs.resolve-release.outputs.tag }}-${{ matrix.release_os }}-${{ matrix.release_arch }}.*
+
+      - name: Upload release archive and SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.release_os }}-${{ matrix.release_arch }}
@@ -212,6 +235,7 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      id-token: write
     env:
       GH_REPO: ${{ github.repository }}
     steps:
@@ -231,6 +255,22 @@ jobs:
           sha256sum --check SHA256SUMS
           for archive in *.tar.gz; do tar -tzf "$archive"; done
           for archive in *.zip; do unzip -l "$archive"; done
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign and verify all release assets
+        env:
+          SIGNING_IDENTITY: https://github.com/${{ github.workflow_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in release-assets/*; do
+            cosign sign-blob --yes --bundle "${file}.sigstore.json" "$file"
+            cosign verify-blob --bundle "${file}.sigstore.json" \
+              --certificate-identity "$SIGNING_IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+          done
 
       - name: Create draft or validate existing draft
         env:
