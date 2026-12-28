@@ -1,7 +1,7 @@
 use crate::{
     Result, collection_store,
     fetch::download_report,
-    inventory::{Inventory, scan_query_directory},
+    inventory::{Inventory, MonthlyKey, scan_query_directory},
     validate::{SchemaMode, validate_csv_bytes, validate_csv_with_mode},
     workspace_store, yaml_store,
 };
@@ -45,7 +45,7 @@ const CONFIG_YAML_EXPORT_OPTIONS: &[&str] =
     &["--vault-file", "--passphrase-env", "--include-flex-tokens"];
 const DEFAULT_VAULT_FILE: &str = "ibkr-flex.kdbx";
 const INTERACTIVE_MENU_ITEMS: &[&str] = &[
-    "Download missing monthly reports (up to 12 months)",
+    "Download missing monthly reports",
     "Import YAML configuration into Store",
     "Export YAML configuration from Store",
     "Complete missing Flex tokens",
@@ -583,7 +583,13 @@ async fn download_missing_months_interactive<C: CredentialStore>(
                         )
                     })
                     .transpose()?;
-                Ok((query_type.clone(), monthly_download_periods(min_date)))
+                Ok((
+                    query_type.clone(),
+                    monthly_download_periods(
+                        first_available_month(&inventory, &configuration.account, query_type),
+                        min_date,
+                    ),
+                ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
         println!(
@@ -631,37 +637,25 @@ async fn download_missing_months_interactive<C: CredentialStore>(
         for query_type in &query_types {
             let periods = &query_periods[query_type];
             expected_reports += periods.len() * destinations.len();
-            for preview_period in periods {
-                let month = format!(
-                    "{:04}{:02}",
-                    preview_period.start.year(),
-                    preview_period.start.month()
+            for rule in &destinations {
+                let missing_months = missing_months_for_workspace(
+                    periods,
+                    &inventory.available,
+                    &rule.workspace,
+                    &configuration.account,
+                    query_type,
                 );
-                let missing_workspaces = destinations
-                    .iter()
-                    .filter(|rule| {
-                        !inventory.available.contains(&crate::inventory::MonthlyKey {
-                            workspace: rule.workspace.clone(),
-                            portfolio: configuration.account.clone(),
-                            query_type: query_type.clone(),
-                            month: month.clone(),
-                        })
-                    })
-                    .map(|rule| rule.workspace.as_str())
-                    .collect::<Vec<_>>();
-                if !missing_workspaces.is_empty() {
-                    missing_report_destinations += missing_workspaces.len();
-                    for workspace in &missing_workspaces {
-                        missing_by_query_and_workspace
-                            .entry((query_type.clone(), (*workspace).to_owned()))
-                            .or_default()
-                            .push(month.clone());
-                    }
+                missing_report_destinations += missing_months.len();
+                if !missing_months.is_empty() {
+                    missing_by_query_and_workspace
+                        .entry((query_type.clone(), rule.workspace.clone()))
+                        .or_default()
+                        .extend(missing_months);
                 }
             }
             let available_reports = expected_reports.saturating_sub(missing_report_destinations);
             println!(
-                "Inventory before download (eligible closed months, up to 12): {available_reports} valid report/month file(s) found, {missing_report_destinations} missing."
+                "Inventory before download (eligible closed months): {available_reports} valid report/month file(s) found, {missing_report_destinations} missing."
             );
             if missing_report_destinations == 0 {
                 println!("Nothing needs to be downloaded for this portfolio.");
@@ -1861,21 +1855,46 @@ fn parse_min_date(value: &str, context: &str) -> Result<Date> {
         .map_err(|_| format!("{context}: min_date must be a valid YYYYMMDD date."))
 }
 
-/// Returns at most the last twelve closed months. A configured minimum date
-/// excludes a month only when that month's last calendar day is earlier.
-fn monthly_download_periods(min_date: Option<Date>) -> Vec<DateRange> {
-    let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
-    monthly_download_periods_for(today, min_date)
+/// Returns the earliest archived month for a portfolio and Flex Query type.
+fn first_available_month(inventory: &Inventory, portfolio: &str, query_type: &str) -> Option<Date> {
+    inventory
+        .available
+        .iter()
+        .filter(|key| key.portfolio == portfolio && key.query_type == query_type)
+        .filter_map(|key| format!("{}01", key.month).parse::<Date>().ok())
+        .min()
 }
 
-fn monthly_download_periods_for(today: Date, min_date: Option<Date>) -> Vec<DateRange> {
+fn monthly_download_periods(
+    first_available: Option<Date>,
+    min_date: Option<Date>,
+) -> Vec<DateRange> {
+    let today = Timestamp::now().to_zoned_datetime(TimeZone::UTC).date();
+    monthly_download_periods_for(today, first_available, min_date)
+}
+
+fn monthly_download_periods_for(
+    today: Date,
+    first_available: Option<Date>,
+    min_date: Option<Date>,
+) -> Vec<DateRange> {
     let mut period = last_complete_month_for(today);
-    let mut periods = Vec::with_capacity(12);
-    for _ in 0..12 {
-        if min_date.is_some_and(|minimum| period.end < minimum) {
+    let first_month = match (first_available, min_date) {
+        (Some(first), Some(minimum)) => Some(first.max(minimum).first_of_month()),
+        (first, minimum) => first.or(minimum).map(|date| date.first_of_month()),
+    };
+    let mut periods = Vec::new();
+    loop {
+        if first_month.is_none() && periods.len() == 12 {
+            break;
+        }
+        if first_month.is_some_and(|first| period.start < first) {
             break;
         }
         periods.push(period.clone());
+        if first_month.is_some_and(|first| period.start == first) {
+            break;
+        }
         let previous = period
             .start
             .yesterday()
@@ -1888,6 +1907,27 @@ fn monthly_download_periods_for(today: Date, min_date: Option<Date>) -> Vec<Date
         };
     }
     periods
+}
+
+fn missing_months_for_workspace(
+    periods: &[DateRange],
+    available: &BTreeSet<MonthlyKey>,
+    workspace: &str,
+    portfolio: &str,
+    query_type: &str,
+) -> Vec<String> {
+    periods
+        .iter()
+        .map(|period| format!("{:04}{:02}", period.start.year(), period.start.month()))
+        .filter(|month| {
+            !available.contains(&MonthlyKey {
+                workspace: workspace.to_owned(),
+                portfolio: portfolio.to_owned(),
+                query_type: query_type.to_owned(),
+                month: month.clone(),
+            })
+        })
+        .collect()
 }
 
 /// A missing statement means that this monthly period and older ones must not
@@ -1954,16 +1994,78 @@ mod tests {
     #[test]
     fn minimum_date_limits_months_without_excluding_its_own_month() {
         let minimum = parse_min_date("20260115", "test").unwrap();
-        let periods =
-            monthly_download_periods_for("2027-01-15".parse::<Date>().unwrap(), Some(minimum));
+        let periods = monthly_download_periods_for(
+            "2027-01-15".parse::<Date>().unwrap(),
+            None,
+            Some(minimum),
+        );
         assert_eq!(periods.len(), 12);
         assert_eq!(periods.last().unwrap().start, "2026-01-01".parse().unwrap());
 
         let minimum = parse_min_date("20260201", "test").unwrap();
-        let periods =
-            monthly_download_periods_for("2027-01-15".parse::<Date>().unwrap(), Some(minimum));
+        let periods = monthly_download_periods_for(
+            "2027-01-15".parse::<Date>().unwrap(),
+            None,
+            Some(minimum),
+        );
         assert_eq!(periods.len(), 11);
         assert_eq!(periods.last().unwrap().start, "2026-02-01".parse().unwrap());
+    }
+
+    #[test]
+    fn reports_november_when_december_inventory_has_reports_from_december_2024_to_october_2026() {
+        let first_month = "2024-12-01".parse::<Date>().unwrap();
+        let today = "2026-12-22".parse::<Date>().unwrap();
+        let mut available = BTreeSet::new();
+        let mut month = first_month;
+        let missing_month = "2026-11-01".parse::<Date>().unwrap();
+        while month < missing_month {
+            available.insert(MonthlyKey {
+                workspace: "test-workspace".to_owned(),
+                portfolio: "test-portfolio".to_owned(),
+                query_type: "cash".to_owned(),
+                month: format!("{:04}{:02}", month.year(), month.month()),
+            });
+            month = month.last_of_month().tomorrow().unwrap().first_of_month();
+        }
+        let periods = monthly_download_periods_for(today, Some(first_month), None);
+
+        assert_eq!(
+            missing_months_for_workspace(
+                &periods,
+                &available,
+                "test-workspace",
+                "test-portfolio",
+                "cash"
+            ),
+            vec!["202611"]
+        );
+    }
+
+    #[test]
+    fn uses_the_first_available_month_instead_of_a_twelve_month_window() {
+        let periods = monthly_download_periods_for(
+            "2026-12-22".parse::<Date>().unwrap(),
+            Some("2024-12-01".parse::<Date>().unwrap()),
+            None,
+        );
+
+        assert_eq!(periods.len(), 24);
+        assert_eq!(
+            periods.first().unwrap().start,
+            "2026-11-01".parse().unwrap()
+        );
+        assert_eq!(periods.last().unwrap().start, "2024-12-01".parse().unwrap());
+    }
+
+    #[test]
+    fn configured_minimum_prevents_downloading_older_missing_months() {
+        let periods = monthly_download_periods_for(
+            "2026-12-22".parse().unwrap(),
+            Some("2024-12-01".parse().unwrap()),
+            Some("2026-06-15".parse().unwrap()),
+        );
+        assert_eq!(periods.last().unwrap().start, "2026-06-01".parse().unwrap());
     }
 
     #[test]
