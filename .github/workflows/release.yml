@@ -160,6 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo cyclonedx --format json --spec-version 1.5 --target '${{ matrix.target }}' --override-filename release-sbom
+          git diff --exit-code -- Cargo.lock
           mv release-sbom.json "ibkr-flex-${RELEASE_TAG}-${{ matrix.release_os }}-${{ matrix.release_arch }}.cdx.json"
 
       - name: Package and smoke-test Unix archive
