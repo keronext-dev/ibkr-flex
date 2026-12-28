@@ -1,0 +1,65 @@
+name: Test release supply chain
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/release-supply-chain-test.yml
+      - RELEASE.md
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  test:
+    # Fork pull requests receive a read-only token and cannot request an OIDC token.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust and SBOM generator
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install --locked cargo-cyclonedx --version 0.5.10
+      - name: Check SBOMs for both release targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            cargo cyclonedx --format json --spec-version 1.5 --target "$target" --override-filename release-test-sbom
+            python3 -c 'import json; d=json.load(open("release-test-sbom.json")); assert d["bomFormat"] == "CycloneDX" and d["specVersion"] == "1.5" and len(d["components"]) > 0'
+          done
+          printf 'synthetic artifact for signature verification\n' > synthetic-artifact.txt
+      - name: Attest the synthetic artifact
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: synthetic-artifact.txt
+      - name: Verify the synthetic attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify synthetic-artifact.txt --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-supply-chain-test.yml"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Test signing and reject tampering or a wrong identity
+        env:
+          SIGNING_IDENTITY: https://github.com/${{ github.workflow_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          issuer=https://token.actions.githubusercontent.com
+          cosign sign-blob --yes --bundle synthetic.sigstore.json synthetic-artifact.txt
+          cosign verify-blob --bundle synthetic.sigstore.json --certificate-identity "$SIGNING_IDENTITY" --certificate-oidc-issuer "$issuer" synthetic-artifact.txt
+          if cosign verify-blob --bundle synthetic.sigstore.json --certificate-identity "${SIGNING_IDENTITY}-wrong" --certificate-oidc-issuer "$issuer" synthetic-artifact.txt; then
+            echo 'Unexpectedly accepted a wrong identity' >&2
+            exit 1
+          fi
+          printf 'tampered\n' >> synthetic-artifact.txt
+          if cosign verify-blob --bundle synthetic.sigstore.json --certificate-identity "$SIGNING_IDENTITY" --certificate-oidc-issuer "$issuer" synthetic-artifact.txt; then
+            echo 'Unexpectedly accepted a modified artifact' >&2
+            exit 1
+          fi

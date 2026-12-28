@@ -1,6 +1,45 @@
 # Release process
 
-Releases are manual, reproducible and independent from any particular forge.
+Release preparation and tagging are manual. The public release workflow runs on
+GitHub Actions. Its use of the current stable Rust toolchain and hosted runners
+does not guarantee byte-for-byte reproducible builds.
+
+## Verify a published release
+
+From the same release download the archive, its `.sigstore.json` bundle and the
+matching `.cdx.json` SBOM and its bundle. Install Cosign using the
+[Sigstore instructions](https://docs.sigstore.dev/cosign/system_config/installation/).
+For example, replace the filenames and tag below with the selected release:
+
+```bash
+tag=vX.Y.Z
+archive="ibkr-flex-${tag}-linux-x86_64.tar.gz"
+sbom="ibkr-flex-${tag}-linux-x86_64.cdx.json"
+identity="https://github.com/keronext-dev/ibkr-flex/.github/workflows/release.yml@refs/tags/${tag}"
+for file in "$archive" "$sbom"; do
+  cosign verify-blob --bundle "${file}.sigstore.json" \
+    --certificate-identity "$identity" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+done
+```
+
+Verify the archive before extraction. `SHA256SUMS` also has a signature bundle;
+its hashes alone do not authenticate a download. GitHub build provenance can be
+checked independently with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify "$archive" --repo keronext-dev/ibkr-flex \
+  --signer-workflow keronext-dev/ibkr-flex/.github/workflows/release.yml \
+  --source-ref "refs/tags/${tag}"
+```
+
+The CycloneDX 1.5 SBOM describes the target-specific Cargo dependency graph for
+the default build features. It is not a complete inventory of native libraries
+or the operating system. The provenance and signature associate artifacts with
+the workflow identity; they do not prove the absence of vulnerabilities or
+protect against a compromised trusted workflow. GitHub Actions, Sigstore's
+public trust services and transparency log are external dependencies. These
+signatures are not Windows Authenticode or Apple notarization.
 The development version ends in `-SNAPSHOT`; a published version does not.
 Tags are immutable and use the `v` prefix. Never reuse a published version or
 move, delete or overwrite a published tag.
