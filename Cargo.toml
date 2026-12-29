@@ -1,4 +1,5 @@
 [workspace]
+
 members = [
     ".",
     "crates/ibkr-flex-core",
@@ -27,3 +28,12 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 ibkr-flex-core = { path = "crates/ibkr-flex-core" }
 keronext-credentials-core = { path = "crates/keronext-credentials-core" }
 keronext-vault-core = { path = "crates/keronext-vault-core" }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.test]
+debug = "line-tables-only"
+incremental = true
+
